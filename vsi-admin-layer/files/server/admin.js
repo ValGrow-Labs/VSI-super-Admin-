@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { hashPassword } from './auth.js';
 import { normalizeDomain } from './net.js';
 import { COUNTRIES } from './providers/keywords.js';
+import { registerAdminConfig } from './admin-config.js';
 
 export const ADMIN_SCHEMA = `
 CREATE TABLE IF NOT EXISTS module_settings (
@@ -424,6 +425,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
       }
     });
   }
+  const config = registerAdminConfig({ add, adminRoute, db, HttpError, bad, roleOf, isStaffRole, moduleAccess, effectivePlan, MODULES, ROLES, SETTING_DEFAULTS, SETTING_VALIDATORS, getSetting, clearSettingsCache, hooks });
   const page = (url, def = 25) => {
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || def));
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
@@ -589,6 +591,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     if ('clientId' in body && Number(body.clientId || 0) !== Number(t.client_id || 0)) clientId = body.clientId ? assertMemberRoom(body.clientId).id : null;
     db.prepare('UPDATE users SET name = ?, plan_id = ?, client_id = ? WHERE id = ?').run(name, planId, clientId, t.id);
     log.after = { name, planId, clientId };
+    hooks.onAccountChange?.([t.id]);
     return { user: publicUser(getUser(t.id)) };
   }, { action: 'user.update' });
   adminRoute('POST', '/api/admin/users/:id/role', 'roles.grant', ({ user, params, body, log }) => {
@@ -600,6 +603,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     needReason(body);
     log.targetType = 'user'; log.targetId = t.id; log.before = { role: t.role }; log.after = { role };
     db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, t.id);
+    hooks.onAccountChange?.([t.id]);
     return { user: publicUser(getUser(t.id)) };
   }, { action: 'user.role' });
   adminRoute('POST', '/api/admin/users/:id/status', 'users.suspend', ({ user, params, body, log }) => {
@@ -610,6 +614,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     log.targetType = 'user'; log.targetId = t.id; log.before = { status: t.status }; log.after = { status };
     db.prepare('UPDATE users SET status = ?, suspended_reason = ? WHERE id = ?').run(status, status === 'suspended' ? reason : '', t.id);
     if (status === 'suspended') db.prepare('DELETE FROM sessions WHERE user_id = ?').run(t.id); // signed out everywhere at once
+    hooks.onAccountChange?.([t.id]);
     return { user: publicUser(getUser(t.id)) };
   }, { action: 'user.status' });
   adminRoute('POST', '/api/admin/users/:id/reset-access', 'users.reset', ({ user, params, body, log }) => {
@@ -660,6 +665,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     else db.prepare('INSERT INTO user_module_overrides (user_id, module, enabled, updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id, module) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at')
       .run(t.id, params.module, body.enabled ? 1 : 0, Date.now());
     log.after = { module: params.module, override: body.enabled == null ? 'default' : !!body.enabled };
+    hooks.onAccountChange?.([t.id]);
     return { module: params.module, enabled: moduleEnabledFor(t.id, params.module) };
   }, { action: 'user.module_override' });
 
@@ -972,10 +978,17 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     if (!enabled) needReason(body);
     const config = 'config' in body && body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : j(before?.config_json, {});
     log.targetType = 'module'; log.targetId = params.module; log.before = { enabled: before ? !!before.enabled : true, config: j(before?.config_json, {}) }; log.after = { enabled, config };
-    db.prepare(`INSERT INTO module_settings (module, enabled, config_json, updated_by, updated_at) VALUES (?,?,?,?,?)
-      ON CONFLICT(module) DO UPDATE SET enabled = excluded.enabled, config_json = excluded.config_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-      .run(params.module, enabled ? 1 : 0, JSON.stringify(config).slice(0, 4000), user.id, Date.now());
-    return { module: params.module, enabled };
+    db.prepare('UPDATE module_settings SET config_json = ? WHERE module = ?').run(JSON.stringify(config).slice(0, 4000), params.module);
+    // The on/off switch is a published, versioned change: it shows in history and can be undone.
+    const wasOn = !before || !!before.enabled;
+    let version = null, impactOut = null;
+    if (wasOn !== enabled) {
+      const out = hooks.publishChange('modules', (d) => { d.off = enabled ? d.off.filter((m) => m !== params.module) : [...d.off, params.module]; }, user, `${enabled ? 'Turned on' : 'Turned off'} ${MODULES.find((m) => m.id === params.module).label}${body.reason ? `: ${body.reason}` : ''}`);
+      version = out.version; impactOut = out.impact;
+    } else if (!before) {
+      db.prepare("INSERT OR IGNORE INTO module_settings (module, enabled, config_json, updated_by, updated_at) VALUES (?,1,?,?,?)").run(params.module, JSON.stringify(config).slice(0, 4000), user.id, Date.now());
+    }
+    return { module: params.module, enabled, version, impact: impactOut };
   }, { action: 'module.update' });
 
   // ----- plans -----
@@ -1059,10 +1072,8 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     if (params.key === 'default_plan_id' && value.id && !db.prepare('SELECT 1 FROM plans WHERE id = ?').get(value.id)) throw bad('Unknown plan');
     if (params.key === 'maintenance' && value.enabled) needReason(body);
     log.targetType = 'setting'; log.targetId = params.key; log.before = getSetting(db, params.key); log.after = value;
-    db.prepare('INSERT INTO platform_settings (key, value_json, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
-      .run(params.key, JSON.stringify(value), user.id, Date.now());
-    clearSettingsCache(db);
-    return { key: params.key, value };
+    const out = hooks.publishChange('settings', (d) => { d[params.key] = value; }, user, `Changed ${params.key}${body.reason ? `: ${body.reason}` : ''}`);
+    return { key: params.key, value, version: out.version };
   }, { action: 'setting.update' });
 
   // ----- integrations: configuration status only; secrets are never returned -----

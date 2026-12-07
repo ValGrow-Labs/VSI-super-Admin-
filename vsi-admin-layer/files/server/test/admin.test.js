@@ -371,3 +371,142 @@ test('deleting a client keeps its accounts and websites; audit entries carry the
   const row = db.prepare("SELECT request_id FROM admin_audit_log WHERE action = 'client.delete' AND ok = 1").get();
   assert.equal(row.request_id, rid);
 });
+
+// ---------- v3: versioned configuration, publish/rollback, live push ----------
+// Opens VSI's live update stream as a signed-in user and collects events.
+async function openStream(who) {
+  const ctrl = new AbortController();
+  const res = await fetch(base + '/api/config/stream', { headers: { cookie: cookies[who] }, signal: ctrl.signal });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/event-stream/);
+  const reader = res.body.getReader();
+  const events = [];
+  let buf = '';
+  (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += Buffer.from(value).toString('utf8');
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const ev = /^event: (.+)$/m.exec(block)?.[1], data = /^data: (.+)$/m.exec(block)?.[1];
+          if (ev) events.push({ event: ev, data: data ? JSON.parse(data) : null });
+        }
+      }
+    } catch { /* aborted */ }
+  })();
+  const waitFor = async (pred, ms = 2000) => { const t = Date.now(); while (Date.now() - t < ms) { const e = events.find(pred); if (e) return e; await new Promise((r) => setTimeout(r, 20)); } return null; };
+  return { events, waitFor, close: () => ctrl.abort() };
+}
+
+test('module switches are versioned: preview shows who loses access, publish pushes live, rollback restores', async () => {
+  const s = await openStream('other');
+  assert.ok(await s.waitFor((e) => e.event === 'hello'));
+  const cur = (await api('GET', '/api/admin/config/modules', undefined, 'admin')).data;
+  const prev = await api('POST', '/api/admin/config/modules/preview', { data: { off: [...cur.published.off, 'rank'] } }, 'admin');
+  assert.equal(prev.status, 200);
+  const rankChange = prev.data.impact.changes.find((c) => c.module === 'rank');
+  assert.ok(rankChange.usersLosingAccess >= 1);
+  assert.equal(prev.data.impact.interruptsAccess, true);
+  assert.equal((await api('POST', '/api/admin/config/modules/publish', { data: { off: [...cur.published.off, 'rank'] } }, 'admin')).status, 400); // reason required
+  const pub = await api('POST', '/api/admin/config/modules/publish', { data: { off: [...cur.published.off, 'rank'] }, reason: 'provider outage' }, 'admin');
+  assert.equal(pub.status, 200);
+  const ev = await s.waitFor((e) => e.event === 'config' && e.data.kind === 'modules' && e.data.version === pub.data.version);
+  assert.ok(ev, 'live event reached the open VSI tab');
+  const pid = db.prepare("SELECT id FROM projects WHERE domain = 'added-by-admin.example'").get().id;
+  assert.equal((await api('GET', `/api/projects/${pid}/rank`, undefined, 'other')).status, 403);
+  // roll back to the version before
+  const hist = (await api('GET', '/api/admin/config/modules', undefined, 'admin')).data.history;
+  const before = hist.find((h) => h.version === pub.data.version - 1);
+  const rb = await api('POST', `/api/admin/config/modules/rollback/${before.version}`, { reason: 'outage over' }, 'admin');
+  assert.equal(rb.status, 200);
+  assert.ok(await s.waitFor((e) => e.event === 'config' && e.data.version === rb.data.version));
+  assert.equal((await api('GET', `/api/projects/${pid}/rank`, undefined, 'other')).status, 200);
+  assert.equal((await api('GET', '/api/config/version', undefined, 'other')).data.modules, rb.data.version);
+  s.close();
+});
+
+test('quick module switch and settings change also create versions that can be undone', async () => {
+  const off = await api('PUT', '/api/admin/modules/og', { enabled: false, reason: 'testing undo' }, 'admin');
+  assert.equal(off.status, 200);
+  assert.ok(off.data.version > 1);
+  assert.equal((await api('POST', '/api/tools/og', { url: 'https://og.example/' }, 'other')).status, 403);
+  const undo = await api('POST', `/api/admin/config/modules/rollback/${off.data.version - 1}`, { reason: 'undo' }, 'admin');
+  assert.equal(undo.status, 200);
+  assert.notEqual((await api('POST', '/api/tools/og', { url: 'https://og.example/' }, 'other')).status, 403);
+  const st = await api('PUT', '/api/admin/settings/platform', { value: { name: 'VSI Test Platform' } }, 'admin');
+  assert.ok(st.data.version >= 1);
+  const settingsHist = (await api('GET', '/api/admin/config/settings', undefined, 'admin')).data.history;
+  assert.ok(settingsHist.length >= 2);
+  // previewing a maintenance switch warns that it interrupts access
+  const prev = await api('POST', '/api/admin/config/settings/preview', { data: { maintenance: { enabled: true, message: 'Back soon' } } }, 'admin');
+  assert.equal(prev.data.impact.interruptsAccess, true);
+  assert.match(prev.data.impact.notes.join(' '), /locked out/);
+});
+
+test('account changes are pushed live: a suspended user\'s stream is closed', async () => {
+  const s = await openStream('other');
+  assert.ok(await s.waitFor((e) => e.event === 'hello'));
+  const oid = idOf('other@vsi.test');
+  await api('PUT', `/api/admin/users/${oid}/modules/content`, { enabled: false }, 'admin');
+  assert.ok(await s.waitFor((e) => e.event === 'account'));
+  await api('PUT', `/api/admin/users/${oid}/modules/content`, { enabled: null }, 'admin');
+  s.close();
+  const h = (await api('GET', '/api/admin/health', undefined, 'admin')).data;
+  assert.equal(typeof h.jobs.auditsRunning, 'number');
+});
+
+test('drafts: save, preview, discard; invalid configurations are refused with plain messages', async () => {
+  assert.equal((await api('PUT', '/api/admin/config/modules/draft', { data: { off: ['nope'] } }, 'admin')).status, 400);
+  const d = await api('PUT', '/api/admin/config/modules/draft', { data: { off: ['backlinks', 'crux'] } }, 'admin');
+  assert.equal(d.status, 200);
+  const got = (await api('GET', '/api/admin/config/modules', undefined, 'admin')).data;
+  assert.deepEqual(got.draft.data.off, ['backlinks', 'crux']);
+  assert.equal((await api('POST', '/api/admin/config/modules/preview', {}, 'admin')).status, 200);
+  assert.equal((await api('DELETE', '/api/admin/config/modules/draft', undefined, 'admin')).status, 200);
+  assert.equal((await api('GET', '/api/admin/config/modules', undefined, 'admin')).data.draft, null);
+  assert.equal((await api('PUT', '/api/admin/config/modules/draft', { data: { off: [] } }, 'client')).status, 403); // customers cannot
+});
+
+// ---------- v3: sidebar configuration ----------
+test('sidebar: default nav is served; publish a rename, move, new group and web link; audience rules and module switches filter it', async () => {
+  const base0 = (await api('GET', '/api/me/nav', undefined, 'other')).data;
+  assert.ok(base0.groups.some((g) => g.label === 'Analyze and Audit'));
+  const cfg = (await api('GET', '/api/admin/config/nav', undefined, 'admin')).data;
+  assert.ok(cfg.routes.some((r) => r.id === 'rank' && r.module === 'rank'));
+  const nav = JSON.parse(JSON.stringify(cfg.published));
+  const analyze = nav.groups.find((g) => g.id === 'analyze');
+  analyze.items.find((i) => i.id === 'rank-tracking').label = 'Google Rankings';
+  // move "Next Actions" into a new group with a help link limited to the Viewer role
+  const next = analyze.items.splice(analyze.items.findIndex((i) => i.id === 'next-actions'), 1)[0];
+  nav.groups.unshift({ id: 'start', label: 'Start here', icon: 'target', type: 'group', items: [next, { id: 'help', type: 'link', label: 'Help centre', url: 'https://help.valgrow.example/', roles: [] }] });
+  nav.groups.find((g) => g.id === 'local').items[1].roles = ['viewer']; // Open Graph only for viewers
+  // bad input is refused
+  assert.equal((await api('PUT', '/api/admin/config/nav/draft', { data: { groups: [{ id: 'x', label: 'X', items: [{ id: 'y', type: 'link', label: 'Bad', url: 'javascript:alert(1)' }] }] } }, 'admin')).status, 400);
+  assert.equal((await api('PUT', '/api/admin/config/nav/draft', { data: { groups: [{ id: 'x', label: 'X', items: [{ id: 'y', type: 'page', label: 'Bad', route: 'not-a-page' }] }] } }, 'admin')).status, 400);
+  assert.equal((await api('PUT', '/api/admin/config/nav/draft', { data: nav }, 'admin')).status, 200);
+  const prev = (await api('POST', '/api/admin/config/nav/preview', {}, 'admin')).data.impact;
+  const kinds = prev.changes.map((c) => c.change);
+  for (const k of ['renamed', 'moved', 'added', 'audience']) assert.ok(kinds.includes(k), k);
+  assert.equal(prev.interruptsAccess, false);
+  const pub = await api('POST', '/api/admin/config/nav/publish', { reason: 'new onboarding menu' }, 'admin');
+  assert.equal(pub.status, 200);
+  const live = (await api('GET', '/api/me/nav', undefined, 'other')).data;
+  assert.equal(live.version, pub.data.version);
+  assert.equal(live.groups[0].label, 'Start here');
+  assert.ok(live.groups[0].items.some((i) => i.url === 'https://help.valgrow.example/'));
+  assert.ok(live.groups.find((g) => g.id === 'analyze').items.some((i) => i.label === 'Google Rankings'));
+  assert.ok(!live.groups.find((g) => g.id === 'local').items.some((i) => i.route === 'og')); // not a viewer
+  // a module switched off removes its item from the sidebar too
+  await api('PUT', '/api/admin/modules/rank', { enabled: false, reason: 'nav test' }, 'admin');
+  assert.ok(!(await api('GET', '/api/me/nav', undefined, 'other')).data.groups.find((g) => g.id === 'analyze').items.some((i) => i.route === 'rank'));
+  await api('PUT', '/api/admin/modules/rank', { enabled: true }, 'admin');
+  // managers may only view the sidebar, not publish it
+  assert.equal((await api('POST', '/api/admin/config/nav/publish', { data: nav, reason: 'nope nope' }, 'client')).status, 403);
+  // roll back to the built-in sidebar
+  const rb = await api('POST', `/api/admin/config/nav/rollback/1`, { reason: 'back to default' }, 'admin');
+  assert.equal(rb.status, 200);
+  assert.equal((await api('GET', '/api/me/nav', undefined, 'other')).data.groups[0].label, 'Analyze and Audit');
+});

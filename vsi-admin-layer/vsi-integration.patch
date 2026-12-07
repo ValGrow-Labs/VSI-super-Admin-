@@ -1,5 +1,5 @@
 diff --git a/app/app.js b/app/app.js
-index 36d7d4a..e3cf120 100644
+index 36d7d4a..7271747 100644
 --- a/app/app.js
 +++ b/app/app.js
 @@ -12,7 +12,7 @@ import { welcomePage, needsWelcome, startHere, bindStartHere, sidebarTip } from
@@ -11,7 +11,25 @@ index 36d7d4a..e3cf120 100644
  let pollTimer = null, authTimer = null;
  
  // ---------- helpers ----------
-@@ -225,7 +225,7 @@ function shell(active, inner) {
+@@ -80,7 +80,7 @@ const HAND_ARROW = '<svg viewBox="0 0 30 20" aria-hidden="true"><path d="M2 14c8
+ const TITLES = { home: 'Dashboard', key: 'Keyword Research', bulk: 'Bulk Analysis', prompts: 'AI Prompt Ideas', list: 'Saved Lists', audit: 'Site Audit', next: 'Next Actions', rank: 'Rank Tracking', comp: 'Competitors', back: 'Backlinks', ai: 'AI Visibility', local: 'Local SEO Checker', og: 'Open Graph Tags', content: 'AI Content', gear: 'Settings', fix: 'Auto-fix with GitHub', gsc: 'Search Console', speed: 'Page Speed', plugins: 'Plugins', ga4: 'Analytics', indexnow: 'IndexNow', bing: 'Bing Webmaster Tools', crux: 'Core Web Vitals', security: 'Security headers', html: 'HTML check', wayback: 'Page history' };
+ // Structure follows Ubersuggest's app (docs/UBERSUGGEST-APP-FINDINGS.md): top bar, project block, collapsible groups, plain-text items.
+ // [hash, active key, label, scoped to the current project]
+-const NAV = [
++const NAV_DEFAULT = [
+   { id: 'analyze', t: 'Analyze and Audit', ic: 'shield-check', items: [['', 'home', 'Dashboard', false], ['audit', 'audit', 'Site Audit', true], ['next', 'next', 'Next Actions', true], ['rank', 'rank', 'Rank Tracking', true], ] },
+   { id: 'checks', t: 'Site checks', ic: 'lightning', items: [['speed', 'speed', 'Page Speed', true], ['crux', 'crux', 'Core Web Vitals', true], ['security', 'security', 'Security headers', true], ['html', 'html', 'HTML check', true], ['wayback', 'wayback', 'Page history', true]] },
+   { id: 'plugins', t: 'Plugins', ic: 'link', link: 'plugins', keys: ['plugins', 'fix', 'gsc', 'ga4', 'bing', 'indexnow'], items: [] },
+@@ -91,6 +91,8 @@ const NAV = [
+   { id: 'local', t: 'Local SEO', ic: 'map-pin', items: [['local', 'local', 'Local SEO Checker', false], ['og', 'og', 'Open Graph Tags', false]] },
+ ];
+ // One-line descriptions shown in the sidebar flyout (hover or keyboard focus), like Ubersuggest's nav tooltips.
++// The sidebar the Super Admin publishes (from /api/me/nav) replaces the built-in one; the built-in one is the fallback.
++let NAV = NAV_DEFAULT;
+ const PLUGIN_KEYS = new Set(['fix', 'gsc', 'ga4', 'bing', 'indexnow']);
+ const NAV_DESC = {
+   plugins: 'Connect your Google, Bing and GitHub accounts to bring in your own data and fixes.',
+@@ -225,15 +227,16 @@ function shell(active, inner) {
      return;
    }
  
@@ -20,17 +38,79 @@ index 36d7d4a..e3cf120 100644
      if (g.link) {
        const on = g.keys.includes(active);
        return `<a class="ng-link${on ? ' active' : ''}" href="#/${g.link}" ${on ? 'aria-current="page"' : ''} data-label="${esc(g.t)}" data-desc="${esc(NAV_DESC[g.link] || '')}">${sp(g.ic)}<span>${g.t}</span></a>`;
-@@ -1067,7 +1067,8 @@ async function rankPage(id) {
+     }
+     const has = g.items.some((it) => it[1] === active);
+     const open = has || (saved[g.id] ?? (g.id === 'analyze' || g.id === 'research'));
+-    const links = g.items.map(([hash, key, label, scoped]) =>
+-      `<a href="#/${scoped && proj ? `${hash}/${proj.id}` : hash}" class="${active === key ? 'active' : ''}" ${active === key ? 'aria-current="page"' : ''} ${NAV_DESC[key] ? `data-label="${esc(label)}" data-desc="${esc(NAV_DESC[key])}" aria-describedby="nd-${key}"` : ''}>${label}${NAV_DESC[key] ? `<span class="sr" id="nd-${key}">${esc(NAV_DESC[key])}</span>` : ''}</a>`).join('');
++    const links = g.items.map(([hash, key, label, scoped, url]) => url
++      ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer"${NAV_DESC[key] ? ` data-label="${esc(label)}" data-desc="${esc(NAV_DESC[key])}"` : ''}>${esc(label)}<span class="sr"> (opens in a new tab)</span></a>`
++      : `<a href="#/${scoped && proj ? `${hash}/${proj.id}` : hash}" class="${active === key ? 'active' : ''}" ${active === key ? 'aria-current="page"' : ''} ${NAV_DESC[key] ? `data-label="${esc(label)}" data-desc="${esc(NAV_DESC[key])}" aria-describedby="nd-${key}"` : ''}>${label}${NAV_DESC[key] ? `<span class="sr" id="nd-${key}">${esc(NAV_DESC[key])}</span>` : ''}</a>`).join('');
+     return `<div class="ng ${open ? 'open' : ''}" data-g="${g.id}"><button type="button" class="ng-h" aria-expanded="${open}" aria-controls="ngb-${g.id}">${sp(g.ic)}<span>${g.t}</span>${CHEV}</button><div class="ng-b" id="ngb-${g.id}">${links}</div></div>`;
+   }).join('');
+   const pmeta = (p) => esc(p.domain);
+@@ -435,7 +438,7 @@ function initGoogleSignIn(signup) {
+         gErr.classList.add('hidden'); holder.classList.add('busy');
+         try {
+           const { user, created } = await api('POST', '/auth/google', { credential });
+-          state.user = user; await loadProjects();
++          state.user = user; await loadProjects(); startLive();
+           const next = created || signup ? '#/welcome' : (sessionStorage.getItem('vs_next') || '#/'); sessionStorage.removeItem('vs_next');
+           document.title = 'ValGrow Search Intelligence';
+           if (location.hash === next || (next === '#/' && !location.hash)) route(); else location.hash = next;
+@@ -514,7 +517,7 @@ function authPage(mode) {
+     btn.disabled = true; btn.classList.add('busy');
+     try {
+       const { user } = await api('POST', signup ? '/auth/signup' : '/auth/login', f);
+-      state.user = user; await loadProjects();
++      state.user = user; await loadProjects(); startLive();
+       const next = signup ? '#/welcome' : (sessionStorage.getItem('vs_next') || '#/'); sessionStorage.removeItem('vs_next');
+       document.title = 'ValGrow Search Intelligence';
+       // Setting an identical hash fires no hashchange, so render directly in that case.
+@@ -1067,7 +1070,41 @@ async function rankPage(id) {
  
  // ---------- router ----------
  function schedulePoll(fn, ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => { if (document.getElementById('crawl-n') || /rank|audit/.test(location.hash)) fn(); }, ms); }
 -async function loadProjects() { state.projects = (await api('GET', '/projects')).projects; if (!state.projects.some((p) => p.id === state.projectId)) state.projectId = state.projects[0]?.id ?? null; }
++async function loadNav() {
++  try {
++    const { groups } = await api('GET', '/me/nav');
++    NAV = groups.map((g) => (g.link
++      ? { id: g.id, t: g.label, ic: g.icon, link: g.link, keys: g.link === 'plugins' ? ['plugins', ...PLUGIN_KEYS] : [g.key], items: [] }
++      : { id: g.id, t: g.label, ic: g.icon, items: g.items.map((it) => (it.url ? [it.url, `x-${it.id}`, it.label, false, it.url] : [it.route, it.key, it.label, it.scoped])) }));
++    for (const g of groups) {
++      if (g.link && g.description) NAV_DESC[g.link] = g.description;
++      for (const it of g.items || []) if (it.description) NAV_DESC[it.url ? `x-${it.id}` : it.key] = it.description;
++    }
++  } catch { NAV = NAV_DEFAULT; }
++}
++// Live updates from the Super Admin: VSI pushes an event when a configuration is published or this account changes.
++// The sidebar and feature switches are reloaded and the page is redrawn. Falls back to polling if streams are blocked.
++let liveSrc = null, liveVer = '', livePoll = null;
++async function refreshLive() {
++  await Promise.all([loadModules(), loadNav()]);
++  try { state.user = (await api('GET', '/me')).user; } catch { /* 401 handled by api() */ }
++  root.querySelector('.app')?.remove(); // force a full redraw so the sidebar reflects the new configuration
++  route();
++}
++function startLive() {
++  if (liveSrc || !state.user || !window.EventSource) return;
++  liveSrc = new EventSource('/api/config/stream');
++  liveSrc.addEventListener('config', refreshLive);
++  liveSrc.addEventListener('account', refreshLive);
++  liveSrc.onerror = () => {
++    if (!state.user) { liveSrc.close(); liveSrc = null; return; }
++    if (!livePoll) livePoll = setInterval(async () => {
++      try { const v = JSON.stringify(await api('GET', '/config/version')); if (liveVer && v !== liveVer) refreshLive(); liveVer = v; } catch { /* offline */ }
++    }, 60_000);
++  };
++}
 +async function loadModules() { try { state.off = new Set((await api('GET', '/me/modules')).disabledHashes || []); } catch { state.off = new Set(); } }
-+async function loadProjects() { const [, r] = await Promise.all([loadModules(), api('GET', '/projects')]); state.projects = r.projects; if (!state.projects.some((p) => p.id === state.projectId)) state.projectId = state.projects[0]?.id ?? null; }
++async function loadProjects() { const [, , r] = await Promise.all([loadModules(), loadNav(), api('GET', '/projects')]); state.projects = r.projects; if (!state.projects.some((p) => p.id === state.projectId)) state.projectId = state.projects[0]?.id ?? null; }
  
  async function route() {
    clearTimeout(pollTimer); clearTimeout(authTimer);
-@@ -1089,6 +1090,7 @@ async function route() {
+@@ -1089,6 +1126,7 @@ async function route() {
      }
      if (seg[0] === 'login' || seg[0] === 'signup') { location.hash = '#/'; return; }
      if (!state.projects.length || !seg.length) await loadProjects();
@@ -38,7 +118,7 @@ index 36d7d4a..e3cf120 100644
      if (seg[0] === 'welcome') return welcomePage({ root, state, api, setProject, loadProjects, openAgent });
      if (!seg.length && needsWelcome(state.user, state.projects)) { location.hash = '#/welcome'; return; }
      if (!seg.length) return await dashboard();
-@@ -1111,12 +1113,21 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
+@@ -1111,12 +1149,21 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
  Object.assign(extra, installSiteChecks({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
  Object.assign(extra, installIndexNow({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
  initAgent({ state, currentProject, route });
@@ -57,7 +137,7 @@ index 36d7d4a..e3cf120 100644
      state.status = await api('GET', '/status');
      state.user = (await api('GET', '/me')).user;
 -    if (state.user) await loadProjects();
-+    if (state.user) { await loadProjects(); showNotices(); }
++    if (state.user) { await loadProjects(); showNotices(); startLive(); }
    } catch (e) { root.innerHTML = `<div class="auth-wrap"><div class="err">Cannot reach the server: ${esc(e.message)}</div></div>`; return; }
    route();
  })();
