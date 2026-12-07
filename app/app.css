@@ -355,3 +355,5 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 
 @media (max-width: 1100px) { .sb-wrap { grid-template-columns: minmax(0, 1fr); } .sb-side { position: static; } .sb-bar { top: 64px; } }
 @media (max-width: 560px) { .health-list li { grid-template-columns: minmax(0, 1fr); gap: 6px; } .plug-list li { flex-direction: column; } .sb-i .tools { display: none; } }
 @media (prefers-reduced-motion: reduce) { .gres { animation: none; } }
+.int-h .sub, .int-kv dd .sub, .pl-main .sub { display: block; }
+.panel-h > span.tools { flex: 0 0 auto; }
