@@ -1,5 +1,5 @@
 diff --git a/app/app.js b/app/app.js
-index 36d7d4a..7271747 100644
+index 36d7d4a..211a124 100644
 --- a/app/app.js
 +++ b/app/app.js
 @@ -12,7 +12,7 @@ import { welcomePage, needsWelcome, startHere, bindStartHere, sidebarTip } from
@@ -49,6 +49,15 @@ index 36d7d4a..7271747 100644
      return `<div class="ng ${open ? 'open' : ''}" data-g="${g.id}"><button type="button" class="ng-h" aria-expanded="${open}" aria-controls="ngb-${g.id}">${sp(g.ic)}<span>${g.t}</span>${CHEV}</button><div class="ng-b" id="ngb-${g.id}">${links}</div></div>`;
    }).join('');
    const pmeta = (p) => esc(p.domain);
+@@ -243,7 +246,7 @@ function shell(active, inner) {
+   root.innerHTML = `<div class="app">
+     <header class="topbar">
+       <button type="button" class="menu-btn" id="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar">${BURGER}</button>
+-      <a class="brand" href="#/" aria-label="ValGrow Search Intelligence dashboard"><img src="/brand/logo.png" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span></a>
++      <a class="brand" href="#/" aria-label="ValGrow Search Intelligence dashboard"><img src="${esc(state.brand?.logo || '/brand/logo.png')}" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span></a>
+       <form class="tsearch" id="top-search" role="search">${sp('magnifying-glass')}<input type="text" name="seed" placeholder="Research a keyword" aria-label="Research a keyword" maxlength="80" autocomplete="off"><kbd aria-hidden="true">/</kbd></form>
+       <div class="spacer"></div>
+ 
 @@ -435,7 +438,7 @@ function initGoogleSignIn(signup) {
          gErr.classList.add('hidden'); holder.classList.add('busy');
          try {
@@ -58,6 +67,15 @@ index 36d7d4a..7271747 100644
            const next = created || signup ? '#/welcome' : (sessionStorage.getItem('vs_next') || '#/'); sessionStorage.removeItem('vs_next');
            document.title = 'ValGrow Search Intelligence';
            if (location.hash === next || (next === '#/' && !location.hash)) route(); else location.hash = next;
+@@ -459,7 +462,7 @@ function authPage(mode) {
+   const eng = [['Claude', '/logos/claude.svg'], ['ChatGPT', '/logos/chatgpt.svg'], ['Gemini', '/logos/gemini.svg']];
+   root.innerHTML = `<div class="au">
+     <main class="au-l">
+-      <header class="au-top"><a href="/" class="a-brand" aria-label="ValGrow Search Intelligence home"><img src="/brand/logo.png" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span></a></header>
++      <header class="au-top"><a href="/" class="a-brand" aria-label="ValGrow Search Intelligence home"><img src="${esc(state.brand?.logo || '/brand/logo.png')}" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span></a></header>
+       <div class="au-box">
+         <h1>${signup ? 'Create your account' : 'Welcome back'}</h1>
+         <p class="au-sub">${signup ? 'Already have one? <a href="#/login">Log in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</p>
 @@ -514,7 +517,7 @@ function authPage(mode) {
      btn.disabled = true; btn.classList.add('busy');
      try {
@@ -118,7 +136,7 @@ index 36d7d4a..7271747 100644
      if (seg[0] === 'welcome') return welcomePage({ root, state, api, setProject, loadProjects, openAgent });
      if (!seg.length && needsWelcome(state.user, state.projects)) { location.hash = '#/welcome'; return; }
      if (!seg.length) return await dashboard();
-@@ -1111,12 +1149,21 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
+@@ -1111,12 +1149,22 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
  Object.assign(extra, installSiteChecks({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
  Object.assign(extra, installIndexNow({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
  initAgent({ state, currentProject, route });
@@ -135,6 +153,7 @@ index 36d7d4a..7271747 100644
  (async () => {
    try {
      state.status = await api('GET', '/status');
++    try { state.brand = await api('GET', '/branding'); if (state.brand.favicon) document.querySelector('link[rel=icon]')?.setAttribute('href', state.brand.favicon); } catch { state.brand = null; }
      state.user = (await api('GET', '/me')).user;
 -    if (state.user) await loadProjects();
 +    if (state.user) { await loadProjects(); showNotices(); startLive(); }
@@ -188,7 +207,7 @@ index 2defc30..3abd27c 100644
      }
      if (task === 'fix' && !rateLimit(`fix:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly limit reached for GitHub fix runs');
 diff --git a/server/auth.js b/server/auth.js
-index 4844ef0..00825ef 100644
+index 4844ef0..7cc6aa9 100644
 --- a/server/auth.js
 +++ b/server/auth.js
 @@ -19,18 +19,18 @@ export function verifyPassword(password, stored) {
@@ -196,13 +215,13 @@ index 4844ef0..00825ef 100644
  const sha = (s) => createHash('sha256').update(s).digest('hex');
  
 -export function createSession(db, userId) {
-+export function createSession(db, userId, { ip = '', ua = '' } = {}) {
++export function createSession(db, userId, { ip = '', ua = '', ttlMs = 0 } = {}) {
    const token = randomBytes(32).toString('hex');
    db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());   // expired rows are never read again
 -  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
 -    .run(sha(token), userId, Date.now() + SESSION_MS);
 +  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at, ip, ua) VALUES (?,?,?,?,?,?)')
-+    .run(sha(token), userId, Date.now() + SESSION_MS, Date.now(), String(ip).slice(0, 64), String(ua).slice(0, 200));
++    .run(sha(token), userId, Date.now() + (ttlMs > 0 ? Math.min(ttlMs, SESSION_MS * 3) : SESSION_MS), Date.now(), String(ip).slice(0, 64), String(ua).slice(0, 200));
    return token;
  }
  
@@ -236,7 +255,7 @@ index 1ba8020..c247b06 100644
    // Audits left "running" by a previous process can never finish.
    db.prepare("UPDATE audits SET status='failed', error='Server restarted during crawl', finished_at=? WHERE status IN ('queued','running')")
 diff --git a/server/extras.js b/server/extras.js
-index 7fdf03a..6601d09 100644
+index 7fdf03a..4096fda 100644
 --- a/server/extras.js
 +++ b/server/extras.js
 @@ -1,4 +1,5 @@
@@ -270,8 +289,18 @@ index 7fdf03a..6601d09 100644
    const needEngine = () => { if (!enabledEngines().length) throw new HttpError(503, 'AI answer checks are not available yet.'); };
    const latestFor = db.prepare('SELECT id, engine, model, answer, mentioned, cited_json, links_json, checked_at FROM ai_checks WHERE prompt_id = ? AND engine = ? ORDER BY checked_at DESC, id DESC LIMIT 1');
    const shape = (c) => (c ? { id: c.id, engine: c.engine, answer: c.answer, mentioned: c.mentioned, checked_at: c.checked_at,
+@@ -494,7 +496,8 @@ export function registerExtras({ add, db, ownProject, HttpError, bad, opts }) {
+     if (!rateLimit(`pw:${ip}:${user.id}`, 8, 15 * 60_000)) throw new HttpError(429, 'Too many attempts, try again later');
+     const row = db.prepare('SELECT pw_hash FROM users WHERE id = ?').get(user.id);
+     if (!verifyPassword(String(body.current || ''), row.pw_hash)) throw new HttpError(403, 'Current password is incorrect');   // not 401: the client treats 401 as an expired session and would sign the user out
+-    if (String(body.next || '').length < 8) throw bad('New password must be at least 8 characters');
++    const minPw = opts.minPassword ? opts.minPassword() : 8; // Super Admin password policy
++    if (String(body.next || '').length < minPw) throw bad(`New password must be at least ${minPw} characters`);
+     db.prepare('UPDATE users SET pw_hash = ? WHERE id = ?').run(hashPassword(String(body.next)), user.id);
+     destroyOtherSessions(db, user.id, parseCookies(req.headers.cookie)[COOKIE]);
+     return { ok: true };
 diff --git a/server/google-signin.js b/server/google-signin.js
-index dd3ad29..7ced9db 100644
+index dd3ad29..9fa3dea 100644
 --- a/server/google-signin.js
 +++ b/server/google-signin.js
 @@ -44,7 +44,7 @@ export async function verifyGoogleIdToken(idToken, { clientId, fetchFn = globalT
@@ -292,12 +321,19 @@ index dd3ad29..7ced9db 100644
      if (!rateLimit(`gsignin:${ip}`, 20, 15 * 60_000)) throw new HttpError(429, 'Too many attempts, try again in a few minutes');
      let g;
      try { g = await verifyGoogleIdToken(body.credential, { clientId: clientId(), fetchFn: fetchFn(), now: opts.googleSignin?.now?.() }); }
-@@ -80,7 +80,11 @@ export function registerGoogleSignin({ add, db, HttpError, createSession, rateLi
+@@ -74,13 +74,18 @@ export function registerGoogleSignin({ add, db, HttpError, createSession, rateLi
+         u = db.prepare('SELECT * FROM users WHERE id = ?').get(byEmail.id);
+       } else {
+         // No password: store an unusable marker that verifyPassword can never match.
++        admin?.signupAllowed?.(g.email); // closed sign-ups and allowed email domains also apply to new Google accounts
+         const r = db.prepare('INSERT INTO users (email, name, pw_hash, created_at, google_sub) VALUES (?,?,?,?,?)')
+           .run(g.email, g.name, '!google:' + randomBytes(8).toString('hex'), Date.now(), g.sub);
+         u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(r.lastInsertRowid));
          u.created = true;
        }
      }
 -    res.setCookie(createSession(db, u.id));
-+    const meta = { ip, ua: req?.headers?.['user-agent'] || '' };
++    const meta = { ip, ua: req?.headers?.['user-agent'] || '', ttlMs: admin?.sessionTtl?.() || 0 };
 +    if (u.status === 'suspended') admin?.logLogin({ userId: u.id, email: u.email, method: 'google', ok: false, reason: 'suspended', ...meta });
 +    admin?.loginAllowed(u);
 +    admin?.logLogin({ userId: u.id, email: u.email, method: 'google', ok: true, ...meta });
@@ -306,7 +342,7 @@ index dd3ad29..7ced9db 100644
    });
  
 diff --git a/server/routes.js b/server/routes.js
-index 70aecd2..d4023a2 100644
+index 70aecd2..6bf5634 100644
 --- a/server/routes.js
 +++ b/server/routes.js
 @@ -20,6 +20,7 @@ import { engineStatus } from './ai-engines.js';
@@ -317,15 +353,16 @@ index 70aecd2..d4023a2 100644
  
  export class HttpError extends Error {
    constructor(status, message) { super(message); this.status = status; }
-@@ -53,8 +54,14 @@ export function buildRoutes(db, opts = {}) {
+@@ -53,29 +54,43 @@ export function buildRoutes(db, opts = {}) {
      return t;
    };
  
 +  // Super Admin layer: module/suspension/plan enforcement (used by server.js) and /api/admin/* routes.
-+  const admin = registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE });
++  const adminHooks = {}; // filled below with VSI internals the Super Admin may call (e.g. retrying a failed audit)
++  const admin = registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE, hooks: adminHooks, opts });
 +  routes.guard = admin.guard;
 +  routes.record = admin.record;
-+  const meta = (req, ip) => ({ ip, ua: req.headers['user-agent'] || '' });
++  const meta = (req, ip) => ({ ip, ua: req.headers['user-agent'] || '', ttlMs: admin.sessionTtl() });
 +
    // ---------- auth ----------
 -  add('POST', '/api/auth/signup', { auth: false }, ({ body, ip, res }) => {
@@ -333,7 +370,10 @@ index 70aecd2..d4023a2 100644
      if (!rateLimit(`signup:${ip}`, 10, 3600_000)) throw new HttpError(429, 'Too many sign-ups, try again later');
      const email = String(body.email || '').trim().toLowerCase();
      const password = String(body.password || '');
-@@ -64,18 +71,25 @@ export function buildRoutes(db, opts = {}) {
+     const name = String(body.name || '').trim().slice(0, 80);
+     if (!EMAIL_RE.test(email)) throw bad('Enter a valid email address');
+-    if (password.length < 8) throw bad('Password must be at least 8 characters');
++    if (password.length < admin.minPassword()) throw bad(`Password must be at least ${admin.minPassword()} characters`);
      if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'An account with this email already exists');
      const { lastInsertRowid } = db.prepare('INSERT INTO users (email, name, pw_hash, created_at) VALUES (?,?,?,?)')
        .run(email, name, hashPassword(password), Date.now());
@@ -363,7 +403,7 @@ index 70aecd2..d4023a2 100644
      return { user: { id: u.id, email: u.email, name: u.name, admin: isAdmin(u.email) } };
    });
  
-@@ -85,16 +99,16 @@ export function buildRoutes(db, opts = {}) {
+@@ -85,16 +100,16 @@ export function buildRoutes(db, opts = {}) {
      return { ok: true };
    });
  
@@ -383,7 +423,7 @@ index 70aecd2..d4023a2 100644
      firecrawl: firecrawlEnabled(),
      google: googleStatus(),
      googleSignInClientId: gsi.clientId() || null, // public OAuth client id (never the secret)
-@@ -192,7 +206,7 @@ export function buildRoutes(db, opts = {}) {
+@@ -192,7 +207,7 @@ export function buildRoutes(db, opts = {}) {
      const project = ownProject(user, params.id);
      if (db.prepare("SELECT 1 FROM audits WHERE project_id = ? AND status IN ('queued','running')").get(project.id)) throw new HttpError(409, 'An audit is already running for this project');
      if (!rateLimit(`audit:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly audit limit reached');
@@ -392,7 +432,15 @@ index 70aecd2..d4023a2 100644
      const auditId = startAudit(project.id, maxPages);
      runAudit(auditId, `https://${project.domain}/`, maxPages);
      return { audit: { id: auditId, status: 'running' } };
-@@ -257,7 +271,8 @@ export function buildRoutes(db, opts = {}) {
+@@ -218,6 +233,7 @@ export function buildRoutes(db, opts = {}) {
+   }
+   const failAudit = (auditId, message) => db.prepare("UPDATE audits SET status='failed', error=?, finished_at=? WHERE id=?").run(String(message).slice(0, 300), Date.now(), auditId);
+ 
++  adminHooks.retryAudit = (projectId, maxPages, startUrl) => { const id = startAudit(projectId, maxPages); runAudit(id, startUrl, maxPages); return id; };
+   function runAudit(auditId, startUrl, maxPages) {
+     audit(startUrl, { maxPages, onProgress: (n) => auditProgress(auditId, n) })
+       .then((r) => saveAuditResult(auditId, r))
+@@ -257,7 +273,8 @@ export function buildRoutes(db, opts = {}) {
        .map((k) => String(k).trim().toLowerCase()).filter(Boolean);
      if (!list.length) throw bad('Enter at least one keyword');
      const count = db.prepare('SELECT COUNT(*) AS n FROM tracked_keywords WHERE project_id = ?').get(p.id).n;
@@ -402,6 +450,15 @@ index 70aecd2..d4023a2 100644
      const country = COUNTRIES.includes(body.country) ? body.country : p.country;
      const stmt = db.prepare('INSERT OR IGNORE INTO tracked_keywords (project_id, keyword, country, created_at) VALUES (?,?,?,?)');
      let added = 0;
+@@ -300,7 +317,7 @@ export function buildRoutes(db, opts = {}) {
+     return { results };
+   });
+ 
+-  registerExtras({ add, db, ownProject, HttpError, bad, opts, EMAIL_RE });
++  registerExtras({ add, db, ownProject, HttpError, bad, opts: { ...opts, minPassword: admin.minPassword }, EMAIL_RE });
+   const gbpMod = registerGbp({ add, db, ownProject, HttpError, bad, opts });
+   gbpStatus = gbpMod.status;
+   googleStatus = registerGoogle({ add, db, ownProject, HttpError, bad, opts: { ...opts, gbpCallback: gbpMod } }).status;
 diff --git a/server/server.js b/server/server.js
 index b04a981..ca0e633 100644
 --- a/server/server.js

@@ -11,6 +11,7 @@ import { hashPassword } from './auth.js';
 import { normalizeDomain } from './net.js';
 import { COUNTRIES } from './providers/keywords.js';
 import { registerAdminConfig } from './admin-config.js';
+import { registerAdminOps } from './admin-ops.js';
 
 export const ADMIN_SCHEMA = `
 CREATE TABLE IF NOT EXISTS module_settings (
@@ -229,7 +230,11 @@ const shaHex = (s) => createHash('sha256').update(s).digest('hex');
 export const SETTING_DEFAULTS = {
   platform: { name: 'ValGrow Search Intelligence', supportEmail: '', timezone: 'UTC' },
   maintenance: { enabled: false, message: 'ValGrow Search Intelligence is down for scheduled maintenance. Please check back shortly.' },
-  signup: { enabled: true },
+  signup: { enabled: true, allowedDomains: [] },
+  security: { sessionDays: 30, minPasswordLength: 8 },
+  branding: { logoDataUrl: '', faviconDataUrl: '' },
+  notifications: { errorRatePercent: 20, alertOnFailedAudits: true },
+  backups: { keep: 7 },
   content_defaults: { tone: 'professional', words: 800, mentionStyle: 'natural', objective: 'educate' },
   default_plan_id: { id: null },
   audit_limits: { maxPages: 100 },
@@ -239,7 +244,36 @@ export const SETTING_DEFAULTS = {
 const SETTING_VALIDATORS = {
   platform: (v) => ({ name: String(v.name || '').trim().slice(0, 80) || SETTING_DEFAULTS.platform.name, supportEmail: String(v.supportEmail || '').trim().slice(0, 120), timezone: String(v.timezone || 'UTC').trim().slice(0, 60) }),
   maintenance: (v) => ({ enabled: !!v.enabled, message: String(v.message || '').trim().slice(0, 300) || SETTING_DEFAULTS.maintenance.message }),
-  signup: (v) => ({ enabled: v.enabled !== false }),
+  signup: (v) => {
+    const raw = Array.isArray(v.allowedDomains) ? v.allowedDomains : String(v.allowedDomains || '').split(/[\s,]+/);
+    const domains = [...new Set(raw.map((d) => String(d).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))];
+    const badOne = domains.find((d) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d));
+    if (badOne) throw new Error(`"${badOne}" is not a valid email domain`);
+    if (domains.length > 50) throw new Error('List at most 50 domains');
+    return { enabled: v.enabled !== false, allowedDomains: domains };
+  },
+  security: (v) => {
+    const days = Math.round(Number(v.sessionDays ?? 30)), pw = Math.round(Number(v.minPasswordLength ?? 8));
+    if (!(days >= 1 && days <= 90)) throw new Error('Sign-in length must be between 1 and 90 days');
+    if (!(pw >= 8 && pw <= 64)) throw new Error('Minimum password length must be between 8 and 64');
+    return { sessionDays: days, minPasswordLength: pw };
+  },
+  branding: (v) => {
+    const img = (x, what) => {
+      const t = String(x || '');
+      if (!t) return '';
+      if (!/^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(t)) throw new Error(`The ${what} must be a PNG, JPG, WebP or SVG image`);
+      if (t.length > 280_000) throw new Error(`The ${what} must be smaller than 200 KB`);
+      return t;
+    };
+    return { logoDataUrl: img(v.logoDataUrl, 'logo'), faviconDataUrl: img(v.faviconDataUrl, 'favicon') };
+  },
+  notifications: (v) => {
+    const pct = Math.round(Number(v.errorRatePercent ?? 20));
+    if (!(pct >= 1 && pct <= 100)) throw new Error('The error alert level must be between 1 and 100 percent');
+    return { errorRatePercent: pct, alertOnFailedAudits: v.alertOnFailedAudits !== false };
+  },
+  backups: (v) => { const n = Math.round(Number(v.keep ?? 7)); if (!(n >= 1 && n <= 60)) throw new Error('Keep between 1 and 60 backups'); return { keep: n }; },
   content_defaults: (v) => ({
     tone: ['professional', 'friendly', 'authoritative', 'casual'].includes(v.tone) ? v.tone : 'professional',
     words: Math.max(300, Math.min(1500, Math.round(Number(v.words) || 800))),
@@ -297,7 +331,7 @@ export function trackedKeywordLimit(db, userId) {
   return p?.trackedKeywords != null ? Math.min(Number(p.trackedKeywords), global) : global;
 }
 
-export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE, hooks = {} }) {
+export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE, hooks = {}, opts = {} }) {
   const roleOf = makeRoleOf(isAdmin);
   const deny = (m = 'You do not have permission to do that') => new HttpError(403, m);
 
@@ -319,7 +353,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const m = getSetting(db, 'maintenance');
     const exempt = /^\/api\/(auth\/(login|logout|google)|me$|status$|admin\/|notifications)/.test(path);
     if (m.enabled && !staff && !exempt) throw new HttpError(503, m.message);
-    if (path === '/api/auth/signup' && !getSetting(db, 'signup').enabled) throw new HttpError(403, 'New sign-ups are closed right now.');
+    if (path === '/api/auth/signup') signupAllowed(body?.email);
     if (!user || path.startsWith('/api/admin/')) return null;
     let mod = moduleForPath(path);
     if (path === '/api/agent/run' && method === 'POST' && AGENT_TASK_MODULE[body?.task]) {
@@ -369,6 +403,20 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
         err ? String(message || `HTTP ${status}`).slice(0, 200) : null, err ? now : null, status < 400 ? now : null);
     } catch { /* usage is best-effort; never fail the user's request because of it */ }
   }
+
+  // Sign-up policy shared by email sign-up and new Google accounts: open/closed and allowed email domains.
+  function signupAllowed(email) {
+    const s = getSetting(db, 'signup');
+    if (!s.enabled) throw new HttpError(403, 'New sign-ups are closed right now.');
+    const domain = String(email || '').trim().toLowerCase().split('@')[1] || '';
+    if (s.allowedDomains?.length && !s.allowedDomains.includes(domain)) throw new HttpError(403, 'Sign-ups are limited to approved company email addresses.');
+  }
+  const sessionTtl = () => getSetting(db, 'security').sessionDays * 86400_000;
+  const minPassword = () => getSetting(db, 'security').minPasswordLength;
+  add('GET', '/api/branding', { auth: false }, () => {
+    const b = getSetting(db, 'branding'), p = getSetting(db, 'platform');
+    return { name: p.name, logo: b.logoDataUrl || null, favicon: b.faviconDataUrl || null };
+  });
 
   // Sign-in policy shared by password and Google login.
   function loginAllowed(u) {
@@ -426,6 +474,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     });
   }
   const config = registerAdminConfig({ add, adminRoute, db, HttpError, bad, roleOf, isStaffRole, moduleAccess, effectivePlan, MODULES, ROLES, SETTING_DEFAULTS, SETTING_VALIDATORS, getSetting, clearSettingsCache, hooks });
+  registerAdminOps({ add, adminRoute, db, HttpError, bad, hooks, MODULES, getSetting, can, opts });
   const page = (url, def = 25) => {
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || def));
     const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
@@ -464,9 +513,10 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const alerts = [];
     const gbpFailed = c("SELECT COUNT(*) n FROM google_business_connections WHERE status = 'connection_failed'");
     if (gbpFailed) alerts.push({ level: 'warn', text: `${gbpFailed} Google Business Profile connection${gbpFailed > 1 ? 's' : ''} failing` });
+    const ns = getSetting(db, 'notifications');
     const failedAudits = c("SELECT COUNT(*) n FROM audits WHERE status = 'failed' AND created_at >= ?", since);
-    if (failedAudits) alerts.push({ level: 'warn', text: `${failedAudits} site audit${failedAudits > 1 ? 's' : ''} failed in this period` });
-    for (const u of usage) if (u.errors && u.errors / Math.max(1, u.requests) > 0.2) alerts.push({ level: 'bad', text: `${MODULES.find((m) => m.id === u.module)?.label || u.module}: ${u.errors} errors of ${u.requests} requests` });
+    if (failedAudits && ns.alertOnFailedAudits) alerts.push({ level: 'warn', text: `${failedAudits} site audit${failedAudits > 1 ? 's' : ''} failed in this period` });
+    for (const u of usage) if (u.errors && u.errors / Math.max(1, u.requests) > ns.errorRatePercent / 100) alerts.push({ level: 'bad', text: `${MODULES.find((m) => m.id === u.module)?.label || u.module}: ${u.errors} errors of ${u.requests} requests` });
     if (getSetting(db, 'maintenance').enabled) alerts.push({ level: 'warn', text: 'Maintenance mode is ON: customers cannot use the app' });
     return {
       range: { days, since },
@@ -497,6 +547,21 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
         .map((r) => ({ user: r.email, userId: r.id, plan: r.plan, module: r.module, label: MODULES.find((m) => m.id === r.module)?.label || r.module, used: r.requests, limit: j(r.limits_json, {}).daily?.[r.module] ?? null }))
         .filter((r) => r.limit != null).slice(0, 8),
       billing: { enabled: false, note: 'Billing is not enabled: no payments or revenue are recorded.' },
+      clients: { total: c('SELECT COUNT(*) n FROM clients'), suspended: c("SELECT COUNT(*) n FROM clients WHERE status = 'suspended'") },
+      // A subscription = an account or client with an active plan assigned.
+      activeSubscriptions: c('SELECT COUNT(*) n FROM users u JOIN plans p ON p.id = u.plan_id WHERE p.active = 1') + c('SELECT COUNT(*) n FROM clients cl JOIN plans p ON p.id = cl.plan_id WHERE p.active = 1'),
+      planDistribution: [
+        ...db.prepare('SELECT p.id, p.name, p.active, (SELECT COUNT(*) FROM users u WHERE u.plan_id = p.id) users, (SELECT COUNT(*) FROM clients cl WHERE cl.plan_id = p.id) clients FROM plans p ORDER BY p.id').all(),
+        { id: null, name: 'No plan', active: 1, users: c('SELECT COUNT(*) n FROM users u LEFT JOIN clients cl ON cl.id = u.client_id WHERE u.plan_id IS NULL AND cl.plan_id IS NULL'), clients: c('SELECT COUNT(*) n FROM clients WHERE plan_id IS NULL') },
+      ],
+      series: {
+        users: db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') day, COUNT(*) n FROM users WHERE created_at >= ? GROUP BY day ORDER BY day").all(since),
+        websites: db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') day, COUNT(*) n FROM projects WHERE created_at >= ? GROUP BY day ORDER BY day").all(since),
+        usersBefore: c('SELECT COUNT(*) n FROM users WHERE created_at < ?', since),
+        websitesBefore: c('SELECT COUNT(*) n FROM projects WHERE created_at < ?', since),
+      },
+      clientActivity: db.prepare(`SELECT cl.id, cl.name, COALESCE(SUM(uc.requests),0) requests FROM clients cl JOIN users u ON u.client_id = cl.id LEFT JOIN usage_counters uc ON uc.user_id = u.id AND uc.day >= ?
+        GROUP BY cl.id ORDER BY requests DESC LIMIT 6`).all(sinceDay),
       usage: usage.map((u) => ({ ...u, label: MODULES.find((m) => m.id === u.module)?.label || u.module })),
       daily,
       recentUsers: db.prepare('SELECT id, email, name, created_at FROM users ORDER BY id DESC LIMIT 8').all(),
@@ -1076,35 +1141,6 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     return { key: params.key, value, version: out.version };
   }, { action: 'setting.update' });
 
-  // ----- integrations: configuration status only; secrets are never returned -----
-  adminRoute('GET', '/api/admin/integrations', 'integrations.read', () => {
-    const cnt = (sql) => { try { return db.prepare(sql).get().n; } catch { return 0; } };
-    const since = new Date(Date.now() - 7 * 86400_000).toISOString().slice(0, 10);
-    const use = (mods) => db.prepare(`SELECT SUM(requests) requests, SUM(errors) errors, MAX(last_ok_at) last_ok_at, MAX(last_error_at) last_error_at FROM usage_counters WHERE day >= ? AND module IN (${mods.map(() => '?').join(',')})`).get(since, ...mods);
-    const set = (k) => !!process.env[k];
-    const mk = (id, label, kind, configured, extra = {}, mods = []) => ({ id, label, kind, configured, ...extra, usage7d: mods.length ? use(mods) : null });
-    const gbp = (() => { try { return db.prepare('SELECT status, COUNT(*) n FROM google_business_connections GROUP BY status').all(); } catch { return []; } })();
-    return {
-      integrations: [
-        mk('google_signin', 'Google sign-in', 'Authentication', set('GOOGLE_CLIENT_ID'), { note: 'Login only; separate from data integrations.' }),
-        mk('gsc', 'Google Search Console', 'OAuth', set('GOOGLE_CLIENT_ID') && set('GOOGLE_CLIENT_SECRET'), { connectedAccounts: cnt('SELECT COUNT(*) n FROM google_accounts'), linkedWebsites: cnt('SELECT COUNT(*) n FROM gsc_links') }, ['gsc']),
-        mk('ga4', 'Google Analytics', 'OAuth', set('GOOGLE_CLIENT_ID') && set('GOOGLE_CLIENT_SECRET'), { connectedAccounts: cnt('SELECT COUNT(*) n FROM google_accounts'), linkedWebsites: cnt('SELECT COUNT(*) n FROM ga4_links') }, ['ga4']),
-        mk('gbp', 'Google Business Profile', 'OAuth', set('GOOGLE_CLIENT_ID') && set('GOOGLE_CLIENT_SECRET'), { approved: process.env.GBP_API_APPROVED !== 'false', connections: Object.fromEntries(gbp.map((g) => [g.status, g.n])), linkedWebsites: cnt('SELECT COUNT(*) n FROM google_business_locations') }, ['gbp']),
-        mk('pagespeed', 'PageSpeed Insights', 'API key', set('PAGESPEED_API_KEY'), { note: set('PAGESPEED_API_KEY') ? '' : 'Works without a key on a small shared quota.' }, ['pagespeed']),
-        mk('crux', 'Chrome UX Report', 'API key', set('CRUX_API_KEY') || set('PAGESPEED_API_KEY'), {}, ['crux']),
-        mk('anthropic', 'Anthropic', 'AI provider', set('ANTHROPIC_API_KEY'), {}, ['content', 'ai_visibility', 'ai_prompts']),
-        mk('openai', 'OpenAI', 'AI provider', set('OPENAI_API_KEY'), {}, []),
-        mk('gemini', 'Google Gemini', 'AI provider', set('GEMINI_API_KEY'), {}, []),
-        mk('serpapi', 'SerpApi (rank checks)', 'Search API', set('SERPAPI_KEY'), {}, ['rank']),
-        mk('dataforseo', 'DataForSEO', 'Search API', set('DATAFORSEO_LOGIN') && set('DATAFORSEO_PASSWORD'), {}, ['backlinks', 'keywords']),
-        mk('github', 'GitHub', 'OAuth / token', set('GITHUB_CLIENT_ID') || cnt('SELECT COUNT(*) n FROM github_links') > 0, { linkedWebsites: cnt('SELECT COUNT(*) n FROM github_links') }, ['github_fix']),
-        mk('bing', 'Bing Webmaster Tools', 'Per-user API key', true, { connectedAccounts: cnt('SELECT COUNT(*) n FROM bing_keys') }, ['bing']),
-        mk('indexnow', 'IndexNow', 'Per-site key', true, { linkedWebsites: cnt('SELECT COUNT(*) n FROM indexnow_keys') }, ['indexnow']),
-      ],
-      note: 'Credentials live in the server environment and are never sent to the browser. Change them in the hosting environment, then restart.',
-    };
-  });
-
   // ----- notifications -----
   adminRoute('GET', '/api/admin/notifications', 'notifications.read', ({ url }) => {
     const { limit, offset } = page(url);
@@ -1138,12 +1174,15 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const { limit, offset } = page(url, 50);
     const q = `%${String(url.searchParams.get('q') || '').trim().toLowerCase()}%`;
     const result = url.searchParams.get('result');
+    const adminEmail = String(url.searchParams.get('admin') || '').trim().toLowerCase();
     const days = Number(url.searchParams.get('days')) || 0;
     const where = `WHERE (lower(action) LIKE ? OR lower(admin_email) LIKE ? OR lower(target_type || ':' || target_id) LIKE ?)
-      ${result === 'ok' ? 'AND ok = 1' : result === 'refused' ? 'AND ok = 0' : ''} ${days ? `AND created_at >= ${Date.now() - days * 86400_000}` : ''}`;
+      ${result === 'ok' ? 'AND ok = 1' : result === 'refused' ? 'AND ok = 0' : ''} ${days ? `AND created_at >= ${Date.now() - days * 86400_000}` : ''} ${adminEmail ? 'AND lower(admin_email) = ?' : ''}`;
+    const args = [q, q, q, ...(adminEmail ? [adminEmail] : [])];
     return {
-      total: db.prepare(`SELECT COUNT(*) n FROM admin_audit_log ${where}`).get(q, q, q).n,
-      entries: db.prepare(`SELECT * FROM admin_audit_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).all(q, q, q, limit, offset)
+      total: db.prepare(`SELECT COUNT(*) n FROM admin_audit_log ${where}`).get(...args).n,
+      admins: db.prepare('SELECT DISTINCT admin_email FROM admin_audit_log ORDER BY admin_email').all().map((r) => r.admin_email),
+      entries: db.prepare(`SELECT * FROM admin_audit_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map((e) => ({ ...e, before: j(e.before_json, null), after: j(e.after_json, null), before_json: undefined, after_json: undefined })),
     };
   }, { audited: false });
@@ -1167,11 +1206,27 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
       jobs: { auditsRunning: running, agentRunsRunning: agentRunning, rankScheduler: process.env.RANK_SCHEDULER === 'off' ? 'off' : 'on' },
       errorsToday: errs.map((e) => ({ ...e, label: MODULES.find((m) => m.id === e.module)?.label || e.module })),
       failedAuditsToday: db.prepare("SELECT COUNT(*) n FROM audits WHERE status = 'failed' AND created_at >= ?").get(Date.parse(d)).n,
+      // One plain status per part of the system: healthy, warning, error, offline or pending.
+      components: (() => {
+        const stuck = db.prepare("SELECT COUNT(*) n FROM audits WHERE status IN ('queued','running') AND created_at < ?").get(Date.now() - 30 * 60_000).n;
+        const reqs = db.prepare('SELECT COALESCE(SUM(requests),0) r, COALESCE(SUM(errors),0) e FROM usage_counters WHERE day = ?').get(d);
+        const rate = reqs.r ? reqs.e / reqs.r : 0;
+        const failedTests = db.prepare('SELECT integration, message FROM integration_tests WHERE ok = 0').all();
+        const versions = hooks.configVersions ? hooks.configVersions() : {};
+        return [
+          { id: 'server', label: 'VSI server', status: 'healthy', detail: `Running for ${Math.round(process.uptime() / 60)} minutes.` },
+          { id: 'database', label: 'Database', status: dbOk ? (dbMs > 200 ? 'warning' : 'healthy') : 'error', detail: dbOk ? `Answers in ${dbMs} ms.` : `Not answering: ${dbErr}` },
+          { id: 'jobs', label: 'Background jobs', status: stuck ? 'warning' : 'healthy', detail: stuck ? `${stuck} audit${stuck === 1 ? ' has' : 's have'} been running for over 30 minutes.` : `${running} audit${running === 1 ? '' : 's'} and ${agentRunning} agent task${agentRunning === 1 ? '' : 's'} running.` },
+          { id: 'requests', label: 'Feature requests', status: !reqs.r ? 'pending' : rate > 0.2 ? 'error' : rate > 0.05 ? 'warning' : 'healthy', detail: reqs.r ? `${reqs.e} of ${reqs.r} failed today.` : 'No requests yet today.' },
+          { id: 'integrations', label: 'Integrations', status: failedTests.length ? 'error' : 'healthy', detail: failedTests.length ? `Last test failed: ${failedTests.map((t) => t.integration).join(', ')}.` : 'No failed connection tests.' },
+          { id: 'sync', label: 'Live sync to VSI', status: 'healthy', detail: `Sidebar v${versions.nav || 0}, features v${versions.modules || 0}, settings v${versions.settings || 0}. ${hooks.streamCount ? hooks.streamCount() : 0} browser tab${(hooks.streamCount ? hooks.streamCount() : 0) === 1 ? '' : 's'} receiving live updates.` },
+        ];
+      })(),
       checkedAt: Date.now(),
     };
   });
 
-  return { guard, record, loginAllowed, logLogin, roleOf, moduleEnabledFor };
+  return { guard, record, loginAllowed, logLogin, roleOf, moduleEnabledFor, signupAllowed, sessionTtl, minPassword };
 }
 
 export const _test = { shaHex };

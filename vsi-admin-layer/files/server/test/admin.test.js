@@ -7,11 +7,13 @@ import { moduleForPath, MODULES } from '../admin.js';
 
 process.env.ADMIN_EMAILS = 'owner@vsi.test';
 let server, base, db, lastPrompt = '';
+// Upstream calls made by integration connection tests go here, so no real API keys are used.
+let adminFetch = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
 const cookies = {};
 
 before(async () => {
   db = openDb(':memory:');
-  server = createServer({ db, routes: buildRoutes(db, { llm: async (prompt) => { lastPrompt = prompt; return '# Title\nMeta description: x\n\nBody text.'; } }) });
+  server = createServer({ db, routes: buildRoutes(db, { llm: async (prompt) => { lastPrompt = prompt; return '# Title\nMeta description: x\n\nBody text.'; }, adminFetch: async (url, init) => adminFetch(url, init) }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   for (const [who, email] of [['owner', 'owner@vsi.test'], ['admin', 'admin@vsi.test'], ['client', 'client@vsi.test'], ['other', 'other@vsi.test']]) {
@@ -509,4 +511,121 @@ test('sidebar: default nav is served; publish a rename, move, new group and web 
   const rb = await api('POST', `/api/admin/config/nav/rollback/1`, { reason: 'back to default' }, 'admin');
   assert.equal(rb.status, 200);
   assert.equal((await api('GET', '/api/me/nav', undefined, 'other')).data.groups[0].label, 'Analyze and Audit');
+});
+
+// ---------- v3: integrations, secrets, jobs, settings policies, backups, search, plugins, health ----------
+test('API keys: write-only, masked, encrypted at rest, applied to the running server, removable', async () => {
+  const before = process.env.GEMINI_API_KEY;
+  assert.equal((await api('PUT', '/api/admin/secrets/GEMINI_API_KEY', { value: 'AIzaTESTKEY1234abcd' }, 'admin')).status, 403); // admins cannot change keys
+  const put = await api('PUT', '/api/admin/secrets/GEMINI_API_KEY', { value: 'AIzaTESTKEY1234abcd' }, 'owner');
+  assert.equal(put.status, 200);
+  assert.equal(put.data.secret.masked, '•••• abcd');
+  assert.equal(process.env.GEMINI_API_KEY, 'AIzaTESTKEY1234abcd');
+  const row = db.prepare("SELECT value_enc FROM integration_secrets WHERE key = 'GEMINI_API_KEY'").get();
+  assert.doesNotMatch(row.value_enc, /AIzaTESTKEY/); // stored encrypted
+  const list = await api('GET', '/api/admin/integrations', undefined, 'owner');
+  assert.doesNotMatch(JSON.stringify(list.data), /AIzaTESTKEY1234/);
+  const gem = list.data.integrations.find((i) => i.id === 'gemini');
+  assert.equal(gem.configured, true);
+  assert.equal(gem.keys[0].source, 'console');
+  assert.equal((await api('PUT', '/api/admin/secrets/NOT_A_KEY', { value: 'x1234' }, 'owner')).status, 404);
+  const log = (await api('GET', '/api/admin/audit-log?q=secret.replace', undefined, 'owner')).data.entries[0];
+  assert.doesNotMatch(JSON.stringify(log), /AIzaTESTKEY1234/);
+  assert.equal((await api('DELETE', '/api/admin/secrets/GEMINI_API_KEY', undefined, 'owner')).status, 200);
+  assert.equal(process.env.GEMINI_API_KEY, before);
+});
+
+test('integration connection tests run on the server, are rate limited and never leak keys; OAuth is not faked', async () => {
+  await api('PUT', '/api/admin/secrets/OPENAI_API_KEY', { value: 'sk-test-abcdefgh9999' }, 'owner');
+  let seen = null;
+  adminFetch = async (url, init) => { seen = { url, auth: init?.headers?.authorization }; return new Response(JSON.stringify({ error: { message: 'Incorrect API key provided: sk-test-abcdefgh9999' } }), { status: 401, headers: { 'content-type': 'application/json' } }); };
+  const t = await api('POST', '/api/admin/integrations/openai/test', {}, 'admin');
+  assert.equal(t.status, 200);
+  assert.equal(t.data.result.ok, false);
+  assert.match(t.data.result.message, /refused/);
+  assert.doesNotMatch(t.data.result.message, /abcdefgh9999/);
+  assert.equal(seen.url, 'https://api.openai.com/v1/models');
+  assert.equal((await api('POST', '/api/admin/integrations/openai/test', {}, 'admin')).status, 429); // one test per minute
+  const oauth = await api('POST', '/api/admin/integrations/gsc/test', {}, 'admin');
+  assert.equal(oauth.data.result.ok, null); // cannot be tested without a user signing in
+  assert.equal((await api('POST', '/api/admin/integrations/bing/test', {}, 'admin')).status, 400);
+  const health = (await api('GET', '/api/admin/health', undefined, 'admin')).data;
+  assert.equal(health.components.find((c) => c.id === 'integrations').status, 'error');
+  await api('DELETE', '/api/admin/secrets/OPENAI_API_KEY', undefined, 'owner');
+  adminFetch = async () => new Response('{}', { status: 200 });
+});
+
+test('integration switches go through versioned publishing and change what VSI offers', async () => {
+  assert.equal((await api('PUT', '/api/admin/integrations/serpapi', { enabled: false, reason: 'cannot' }, 'admin')).status, 400);
+  const off = await api('PUT', '/api/admin/integrations/gemini', { enabled: false, reason: 'quota exhausted' }, 'admin');
+  assert.equal(off.status, 200);
+  assert.equal((await api('GET', '/api/status', undefined, 'other')).data.engines.gemini, false);
+  await api('PUT', '/api/admin/integrations/gemini', { enabled: true }, 'admin');
+  const p = await api('PUT', '/api/admin/integrations/pagespeed', { enabled: false, reason: 'key rotation' }, 'admin');
+  assert.ok(p.data.version > 1);
+  assert.ok((await api('GET', '/api/me/modules', undefined, 'other')).data.disabled.includes('pagespeed'));
+  await api('PUT', '/api/admin/integrations/pagespeed', { enabled: true }, 'admin');
+});
+
+test('jobs: every type is listed with initiator and status; only failed audits can be retried, as a new run', async () => {
+  for (const type of ['audit', 'agent', 'fix', 'ai', 'rank', 'sitecheck']) assert.equal((await api('GET', `/api/admin/jobs?type=${type}`, undefined, 'admin')).status, 200, type);
+  const pid = db.prepare("SELECT id FROM projects WHERE domain = 'added-by-admin.example'").get().id;
+  const failed = Number(db.prepare("INSERT INTO audits (project_id, status, max_pages, error, created_at, finished_at) VALUES (?, 'failed', 10, 'Could not reach the site', ?, ?)").run(pid, Date.now() - 5000, Date.now()).lastInsertRowid);
+  const list = (await api('GET', '/api/admin/jobs?type=audit&status=failed', undefined, 'admin')).data;
+  const row = list.jobs.find((j) => j.id === failed);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.retry, true);
+  assert.equal(row.userEmail, 'other@vsi.test');
+  assert.ok(list.summary.audit.failed7d >= 1);
+  const done = db.prepare("SELECT id FROM audits WHERE status != 'failed' LIMIT 1").get();
+  if (done) assert.equal((await api('POST', `/api/admin/jobs/audit/${done.id}/retry`, {}, 'admin')).status, 400);
+  assert.equal((await api('POST', `/api/admin/jobs/audit/${failed}/retry`, {}, 'client')).status, 403);
+  const rt = await api('POST', `/api/admin/jobs/audit/${failed}/retry`, {}, 'admin');
+  assert.equal(rt.status, 200);
+  assert.ok(rt.data.auditId > failed);
+  assert.equal(db.prepare('SELECT status FROM audits WHERE id = ?').get(failed).status, 'failed'); // original kept unchanged
+});
+
+test('security, registration and branding settings are enforced by VSI', async () => {
+  await api('PUT', '/api/admin/settings/security', { value: { sessionDays: 2, minPasswordLength: 12 } }, 'admin');
+  const short = await api('POST', '/api/auth/signup', { email: 'short@vsi.test', password: 'password1' }, 'n1');
+  assert.equal(short.status, 400);
+  assert.match(short.data.error, /12 characters/);
+  assert.equal((await api('POST', '/api/auth/signup', { email: 'long@vsi.test', password: 'longpassword123' }, 'n1')).status, 200);
+  const exp = db.prepare("SELECT s.expires_at - s.created_at d FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = 'long@vsi.test' ORDER BY s.rowid DESC").get().d;
+  assert.ok(Math.abs(exp - 2 * 86400_000) < 5000); // two-day sessions
+  await api('PUT', '/api/admin/settings/signup', { value: { enabled: true, allowedDomains: 'acme.test, @valgrow.example' } }, 'admin');
+  const blocked = await api('POST', '/api/auth/signup', { email: 'x@gmail.example', password: 'longpassword123' }, 'n2');
+  assert.equal(blocked.status, 403);
+  assert.match(blocked.data.error, /approved company/);
+  assert.equal((await api('POST', '/api/auth/signup', { email: 'ok@valgrow.example', password: 'longpassword123' }, 'n3')).status, 200);
+  assert.equal((await api('PUT', '/api/admin/settings/signup', { value: { allowedDomains: 'not a domain' } }, 'admin')).status, 400);
+  await api('PUT', '/api/admin/settings/signup', { value: { enabled: true, allowedDomains: [] } }, 'admin');
+  await api('PUT', '/api/admin/settings/security', { value: { sessionDays: 30, minPasswordLength: 8 } }, 'admin');
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  assert.equal((await api('PUT', '/api/admin/settings/branding', { value: { logoDataUrl: 'data:text/html;base64,PHNjcmlwdD4=' } }, 'admin')).status, 400);
+  assert.equal((await api('PUT', '/api/admin/settings/branding', { value: { logoDataUrl: png } }, 'admin')).status, 200);
+  const brand = (await api('GET', '/api/branding', undefined, 'nobody')).data; // public, no sign-in needed
+  assert.equal(brand.logo, png);
+  await api('PUT', '/api/admin/settings/branding', { value: { logoDataUrl: '' } }, 'admin');
+});
+
+test('backups refuse an in-memory database; search and plugins respect permissions', async () => {
+  assert.equal((await api('POST', '/api/admin/backups', {}, 'admin')).status, 403); // super admin only
+  const b = await api('POST', '/api/admin/backups', {}, 'owner');
+  assert.equal(b.status, 400);
+  assert.match(b.data.error, /in-memory/);
+  const s = (await api('GET', '/api/admin/search?q=acme', undefined, 'admin')).data;
+  assert.ok(s.clients.length >= 1);
+  assert.ok(s.users.some((u) => u.email.endsWith('@acme.test')));
+  assert.equal((await api('GET', '/api/admin/search?q=acme', undefined, 'other')).status, 403);
+  const pl = (await api('GET', '/api/admin/plugins', undefined, 'admin')).data.plugins;
+  assert.deepEqual(pl.map((p) => p.id).sort(), ['bing', 'ga4', 'gbp', 'github_fix', 'gsc', 'indexnow']);
+  const o = (await api('GET', '/api/admin/overview?days=30', undefined, 'admin')).data;
+  assert.ok(o.clients.total >= 1);
+  assert.ok(Array.isArray(o.planDistribution) && o.planDistribution.some((p) => p.name === 'No plan'));
+  assert.ok(o.series.users.length >= 1);
+  const log = (await api('GET', '/api/admin/audit-log?admin=owner@vsi.test', undefined, 'owner')).data;
+  assert.ok(log.entries.every((e) => e.admin_email === 'owner@vsi.test'));
+  assert.ok(log.admins.includes('admin@vsi.test'));
 });
