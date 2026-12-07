@@ -266,11 +266,108 @@ test('overview reports real platform totals; audits and research views come from
 
 test('read-only and support roles cannot change anything or delete', async () => {
   const roId = idOf('client@vsi.test');
-  await api('POST', `/api/admin/users/${roId}/role`, { role: 'read_only', reason: 'auditor access' }, 'owner');
+  await api('POST', `/api/admin/users/${roId}/role`, { role: 'viewer', reason: 'auditor access' }, 'owner');
   assert.equal((await api('GET', '/api/admin/users', undefined, 'client')).status, 200);
   assert.equal((await api('PUT', '/api/admin/modules/keywords', { enabled: true }, 'client')).status, 403);
   assert.equal((await api('POST', '/api/admin/projects', { userId: roId, domain: 'x.example' }, 'client')).status, 403);
   assert.equal((await api('DELETE', `/api/admin/users/${idOf('other@vsi.test')}?confirm=other@vsi.test&reason=nope%20nope`, undefined, 'client')).status, 403);
   assert.equal((await api('GET', '/api/admin/audit-log', undefined, 'client')).status, 200); // read-only may read the log
   await api('POST', `/api/admin/users/${roId}/role`, { role: 'user', reason: 'done' }, 'owner');
+});
+
+// ---------- v3: roles, clients, plan limits, request ids ----------
+test('six roles with a server-side permission matrix; managers cannot touch settings or modules', async () => {
+  const roles = (await api('GET', '/api/admin/roles', undefined, 'owner')).data;
+  assert.deepEqual(roles.roles.map((r) => r.id), ['super_admin', 'admin', 'manager', 'support', 'analyst', 'viewer', 'user']);
+  assert.ok(roles.catalog.some((g) => g.area === 'Sidebar'));
+  const mid = idOf('client@vsi.test');
+  await api('POST', `/api/admin/users/${mid}/role`, { role: 'manager', reason: 'team lead' }, 'owner');
+  assert.equal((await api('POST', '/api/admin/clients', { name: 'Manager Co' }, 'client')).status, 200); // managers create clients
+  assert.equal((await api('PUT', '/api/admin/modules/rank', { enabled: false, reason: 'nope nope' }, 'client')).status, 403);
+  assert.equal((await api('PUT', '/api/admin/settings/maintenance', { value: { enabled: false } }, 'client')).status, 403);
+  assert.equal((await api('POST', `/api/admin/users/${idOf('other@vsi.test')}/role`, { role: 'admin', reason: 'escalate' }, 'client')).status, 403);
+  await api('POST', `/api/admin/users/${mid}/role`, { role: 'analyst', reason: 'reporting only' }, 'owner');
+  assert.equal((await api('GET', '/api/admin/overview', undefined, 'client')).status, 200);
+  assert.equal((await api('POST', '/api/admin/clients', { name: 'Analyst Co' }, 'client')).status, 403);
+  assert.equal((await api('GET', '/api/admin/audit-log', undefined, 'client')).status, 403);
+  await api('POST', `/api/admin/users/${mid}/role`, { role: 'user', reason: 'done' }, 'owner');
+});
+
+test('clients group accounts: plan, feature overrides and suspension apply to every member, not to others', async () => {
+  const c = await api('POST', '/api/admin/clients', { name: 'Acme Ltd' }, 'admin');
+  assert.equal(c.status, 200);
+  const cid = c.data.client.id;
+  assert.equal((await api('POST', '/api/admin/clients', { name: 'acme ltd' }, 'admin')).status, 409); // names are unique
+  const m1 = await api('POST', '/api/admin/users', { email: 'm1@acme.test', tempPassword: true, clientId: cid }, 'admin');
+  const m2 = await api('POST', '/api/admin/users', { email: 'm2@acme.test', tempPassword: true }, 'admin');
+  assert.equal((await api('POST', `/api/admin/clients/${cid}/members`, { email: 'm2@acme.test' }, 'admin')).status, 200);
+  await api('POST', '/api/auth/login', { email: 'm1@acme.test', password: m1.data.tempPassword }, 'm1');
+  await api('POST', '/api/auth/login', { email: 'm2@acme.test', password: m2.data.tempPassword }, 'm2');
+  // client-level feature override: Rank Tracking off for Acme only
+  const p1 = await api('POST', '/api/projects', { domain: 'acme-one.example' }, 'm1');
+  assert.equal((await api('GET', `/api/projects/${p1.data.project.id}/rank`, undefined, 'm1')).status, 200);
+  assert.equal((await api('PUT', `/api/admin/clients/${cid}/modules/rank`, { enabled: false }, 'admin')).status, 200);
+  assert.equal((await api('GET', `/api/projects/${p1.data.project.id}/rank`, undefined, 'm1')).status, 403);
+  assert.ok((await api('GET', '/api/me/modules', undefined, 'm2')).data.disabled.includes('rank'));
+  assert.ok(!(await api('GET', '/api/me/modules', undefined, 'other')).data.disabled.includes('rank')); // other clients keep it
+  const detail = (await api('GET', `/api/admin/clients/${cid}`, undefined, 'admin')).data;
+  assert.equal(detail.members.length, 2);
+  assert.equal(detail.modules.find((m) => m.id === 'rank').reason, 'client');
+  await api('PUT', `/api/admin/clients/${cid}/modules/rank`, { enabled: null }, 'admin');
+  assert.equal((await api('GET', `/api/projects/${p1.data.project.id}/rank`, undefined, 'm1')).status, 200);
+  // a user-level override beats the client override
+  await api('PUT', `/api/admin/clients/${cid}/modules/content`, { enabled: false }, 'admin');
+  await api('PUT', `/api/admin/users/${m1.data.user.id}/modules/content`, { enabled: true }, 'admin');
+  assert.ok(!(await api('GET', '/api/me/modules', undefined, 'm1')).data.disabled.includes('content'));
+  assert.ok((await api('GET', '/api/me/modules', undefined, 'm2')).data.disabled.includes('content'));
+  // suspending the client signs every member out and blocks sign-in; other accounts unaffected
+  const sus = await api('POST', `/api/admin/clients/${cid}/status`, { status: 'suspended', reason: 'contract ended' }, 'admin');
+  assert.equal(sus.status, 200);
+  assert.ok(sus.data.signedOut >= 2);
+  assert.equal((await api('GET', '/api/projects', undefined, 'm1')).status, 401);
+  const relog = await api('POST', '/api/auth/login', { email: 'm2@acme.test', password: m2.data.tempPassword }, 'm2');
+  assert.equal(relog.status, 403);
+  assert.match(relog.data.error, /organisation/);
+  assert.equal((await api('GET', '/api/projects', undefined, 'other')).status, 200);
+  await api('POST', `/api/admin/clients/${cid}/status`, { status: 'active', reason: 'renewed' }, 'admin');
+  assert.equal((await api('POST', '/api/auth/login', { email: 'm2@acme.test', password: m2.data.tempPassword }, 'm2')).status, 200);
+});
+
+test('client plans: team-member limit, inactive plans cannot be assigned, client plan applies to members', async () => {
+  const plan = (await api('POST', '/api/admin/plans', { name: 'Team of 2', limits: { members: 2, projects: 5, trackedKeywords: 3 } }, 'admin')).data.plan;
+  const cid = (await api('GET', '/api/admin/clients?q=acme', undefined, 'admin')).data.clients[0].id;
+  assert.equal((await api('PATCH', `/api/admin/clients/${cid}`, { planId: plan.id }, 'admin')).status, 200);
+  const full = await api('POST', '/api/admin/users', { email: 'm3@acme.test', clientId: cid }, 'admin');
+  assert.equal(full.status, 409);
+  assert.match(full.data.error, /allows 2 team members/);
+  // the client's plan applies to members without their own plan: tracked keywords capped at 3 per website
+  const m1 = db.prepare("SELECT id FROM users WHERE email = 'm1@acme.test'").get().id;
+  assert.equal((await api('GET', `/api/admin/users/${m1}`, undefined, 'admin')).data.plan.source, 'client');
+  const tmp = (await api('POST', `/api/admin/users/${m1}/reset-access`, { reason: 'test sign-in' }, 'admin')).data.tempPassword;
+  assert.equal((await api('POST', '/api/auth/login', { email: 'm1@acme.test', password: tmp }, 'm1')).status, 200);
+  const pid = db.prepare("SELECT id FROM projects WHERE domain = 'acme-one.example'").get().id;
+  const over = await api('POST', `/api/projects/${pid}/rank`, { keywords: ['a', 'b', 'c', 'd'] }, 'm1');
+  assert.equal(over.status, 400);
+  assert.match(over.data.error, /at most 3 keywords/);
+  // inactive plans cannot be newly assigned
+  await api('PUT', `/api/admin/plans/${plan.id}`, { active: false }, 'admin');
+  assert.equal((await api('POST', '/api/admin/clients', { name: 'Beta Co', planId: plan.id }, 'admin')).status, 400);
+  assert.equal((await api('DELETE', `/api/admin/plans/${plan.id}`, undefined, 'admin')).status, 409); // still in use
+  const hist = (await api('GET', `/api/admin/plans/${plan.id}/history`, undefined, 'admin')).data.history;
+  assert.ok(hist.some((h) => h.action === 'client.update'));
+  await api('PUT', `/api/admin/plans/${plan.id}`, { active: true }, 'admin');
+});
+
+test('deleting a client keeps its accounts and websites; audit entries carry the request id', async () => {
+  const c = (await api('POST', '/api/admin/clients', { name: 'Temp Client' }, 'admin')).data.client;
+  await api('POST', `/api/admin/clients/${c.id}/members`, { email: 'other@vsi.test' }, 'admin');
+  assert.equal((await api('DELETE', `/api/admin/clients/${c.id}?confirm=wrong&reason=cleanup`, undefined, 'admin')).status, 400);
+  const res = await fetch(base + `/api/admin/clients/${c.id}?confirm=Temp%20Client&reason=cleanup`, { method: 'DELETE', headers: { cookie: cookies.admin } });
+  assert.equal(res.status, 200);
+  const rid = res.headers.get('x-request-id');
+  assert.match(rid, /^[0-9a-f-]{36}$/);
+  assert.equal(db.prepare("SELECT client_id FROM users WHERE email = 'other@vsi.test'").get().client_id, null);
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM projects p JOIN users u ON u.id = p.user_id WHERE u.email = 'other@vsi.test'").get().n >= 1);
+  const row = db.prepare("SELECT request_id FROM admin_audit_log WHERE action = 'client.delete' AND ok = 1").get();
+  assert.equal(row.request_id, rid);
 });

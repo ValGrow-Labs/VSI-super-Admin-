@@ -21,7 +21,6 @@ const LAYER = join(ROOT, 'vsi-admin-layer');
 const SANDBOX = join(ROOT, '.sandbox', 'vsi');
 const BASE = readFileSync(join(LAYER, 'BASE_COMMIT'), 'utf8').trim();
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const NEW_FILES = ['server/admin.js', 'server/test/admin.test.js'];
 
 function loadEnv() {
   const f = join(ROOT, '.env');
@@ -62,11 +61,13 @@ if (cmd === 'ensure') {
   console.log(`Sandbox ready: ${SANDBOX} (VSI @ ${BASE.slice(0, 7)} + admin layer). Source checkout untouched.`);
 } else if (cmd === 'export') {
   if (!existsSync(SANDBOX)) throw new Error('No sandbox. Run: node scripts/layer.mjs sandbox');
-  const ex = NEW_FILES.map((f) => `:!${f}`);
-  const patch = git(SANDBOX, 'diff', BASE, '--', '.', ...ex);
+  // New files = untracked files under server/ and app/ in the sandbox; edits to VSI's own files go into the patch.
+  const fresh = git(SANDBOX, 'ls-files', '--others', '--exclude-standard', '--', 'server', 'app').split(/\r?\n/).filter(Boolean);
+  const patch = git(SANDBOX, 'diff', BASE, '--', '.');
   writeFileSync(join(LAYER, 'vsi-integration.patch'), patch);
-  for (const f of NEW_FILES) { mkdirSync(dirname(join(LAYER, 'files', f)), { recursive: true }); cpSync(join(SANDBOX, f), join(LAYER, 'files', f)); }
-  console.log(`Exported layer: ${patch.split('\n').length} patch lines, ${NEW_FILES.length} files.`);
+  rmSync(join(LAYER, 'files'), { recursive: true, force: true });
+  for (const f of fresh) { mkdirSync(dirname(join(LAYER, 'files', f)), { recursive: true }); cpSync(join(SANDBOX, f), join(LAYER, 'files', f)); }
+  console.log(`Exported layer: ${patch.split(/\n/).length} patch lines, ${fresh.length} new files (${fresh.join(', ')}).`);
 } else if (cmd === 'apply') {
   if (!arg) throw new Error('Usage: node scripts/layer.mjs apply <path-to-vsi>');
   const dir = resolve(arg);

@@ -226,14 +226,14 @@ index dd3ad29..7ced9db 100644
    });
  
 diff --git a/server/routes.js b/server/routes.js
-index 70aecd2..414823c 100644
+index 70aecd2..d4023a2 100644
 --- a/server/routes.js
 +++ b/server/routes.js
 @@ -20,6 +20,7 @@ import { engineStatus } from './ai-engines.js';
  import { registerExtras } from './extras.js';
  import { registerAgent } from './agent.js';
  import { registerGithub } from './github.js';
-+import { registerAdmin, getSetting } from './admin.js';
++import { registerAdmin, getSetting, trackedKeywordLimit } from './admin.js';
  
  export class HttpError extends Error {
    constructor(status, message) { super(message); this.status = status; }
@@ -317,16 +317,32 @@ index 70aecd2..414823c 100644
      if (!list.length) throw bad('Enter at least one keyword');
      const count = db.prepare('SELECT COUNT(*) AS n FROM tracked_keywords WHERE project_id = ?').get(p.id).n;
 -    if (count + list.length > 100) throw bad('A project can track at most 100 keywords');
-+    const maxTracked = getSetting(db, 'research_limits').maxTrackedKeywords; // set by the Super Admin (default 100)
++    const maxTracked = trackedKeywordLimit(db, user.id); // Super Admin: plan limit, capped by the platform-wide limit
 +    if (count + list.length > maxTracked) throw bad(`A website can track at most ${maxTracked} keywords`);
      const country = COUNTRIES.includes(body.country) ? body.country : p.country;
      const stmt = db.prepare('INSERT OR IGNORE INTO tracked_keywords (project_id, keyword, country, created_at) VALUES (?,?,?,?)');
      let added = 0;
 diff --git a/server/server.js b/server/server.js
-index b04a981..24a7a34 100644
+index b04a981..ca0e633 100644
 --- a/server/server.js
 +++ b/server/server.js
-@@ -230,7 +230,12 @@ export function createServer({ db, routes } = {}) {
+@@ -1,3 +1,4 @@
++import { randomUUID } from 'node:crypto';
+ import http from 'node:http';
+ import { readFile, stat, readdir } from 'node:fs/promises';
+ import { join, extname, normalize, sep, dirname } from 'node:path';
+@@ -204,6 +205,10 @@ export function createServer({ db, routes } = {}) {
+ 
+   return http.createServer(async (req, res) => {
+     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
++    // Correlation id: kept from a trusted caller (the Super Admin gateway) when well-formed, otherwise generated.
++    const inId = String(req.headers['x-request-id'] || '');
++    const reqId = /^[A-Za-z0-9_-]{8,64}$/.test(inId) ? inId : randomUUID();
++    res.setHeader('x-request-id', reqId);
+     res.setHeader('x-content-type-options', 'nosniff');
+     res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
+     res.setHeader('x-frame-options', 'SAMEORIGIN');
+@@ -230,7 +235,12 @@ export function createServer({ db, routes } = {}) {
          res.setCookie = (t) => cookies.push(sessionCookie(t, { secure: req.headers['x-forwarded-proto'] === 'https' }));
          res.clearCookie = () => cookies.push(clearCookie);
          const body = mutating && req.method !== 'DELETE' ? await readJson(req) : {};
@@ -334,7 +350,7 @@ index b04a981..24a7a34 100644
 +        // Super Admin policy: suspension, maintenance mode, module on/off and plan limits are enforced here, server-side.
 +        const gctx = routes.guard ? routes.guard({ user, route, method: req.method, path: url.pathname, body }) : null;
 +        let result;
-+        try { result = await route.handler({ req, res, url, params, body, user, ip: req.socket.remoteAddress || '' }); }
++        try { result = await route.handler({ req, res, url, params, body, user, ip: req.socket.remoteAddress || '', reqId }); }
 +        catch (err) { routes.record?.(gctx, err instanceof HttpError ? err.status : 500, err.message); throw err; }
 +        routes.record?.(gctx, 200);
          if (res.headersSent || res.writableEnded) return; // the handler streamed its own response (e.g. /api/agent/run)

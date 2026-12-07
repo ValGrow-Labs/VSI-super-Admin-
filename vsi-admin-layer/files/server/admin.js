@@ -19,6 +19,24 @@ CREATE TABLE IF NOT EXISTS module_settings (
   updated_by INTEGER,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS clients (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  suspended_reason TEXT NOT NULL DEFAULT '',
+  plan_id INTEGER REFERENCES plans(id) ON DELETE SET NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_name ON clients(lower(name));
+CREATE TABLE IF NOT EXISTS client_module_overrides (
+  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  module TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (client_id, module)
+);
 CREATE TABLE IF NOT EXISTS user_module_overrides (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   module TEXT NOT NULL,
@@ -111,6 +129,12 @@ export function migrateAdmin(db) {
   const pcols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
   if (!pcols.includes('disabled')) db.exec('ALTER TABLE projects ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0');
   if (!pcols.includes('disabled_reason')) db.exec("ALTER TABLE projects ADD COLUMN disabled_reason TEXT NOT NULL DEFAULT ''");
+  if (!ucols.includes('client_id')) db.exec('ALTER TABLE users ADD COLUMN client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL');
+  db.exec("UPDATE users SET role = 'viewer' WHERE role = 'read_only'"); // the old read-only role is now called Viewer
+  const plcols = db.prepare('PRAGMA table_info(plans)').all().map((c) => c.name);
+  if (!plcols.includes('active')) db.exec('ALTER TABLE plans ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  const acols = db.prepare('PRAGMA table_info(admin_audit_log)').all().map((c) => c.name);
+  if (!acols.includes('request_id')) db.exec("ALTER TABLE admin_audit_log ADD COLUMN request_id TEXT NOT NULL DEFAULT ''");
   const scols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
   if (!scols.includes('created_at')) db.exec('ALTER TABLE sessions ADD COLUMN created_at INTEGER');
   if (!scols.includes('ip')) db.exec("ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''");
@@ -151,16 +175,45 @@ export function moduleForPath(path) { for (const [re, id] of COMPILED) if (re.te
 const AGENT_TASK_MODULE = { keywords: 'keywords', audit: 'audit', write: 'content', fix: 'github_fix' };
 
 // ---------- roles and permissions ----------
-export const ROLES = ['super_admin', 'admin', 'support', 'read_only', 'user'];
-const RANK = { super_admin: 4, admin: 3, support: 2, read_only: 1, user: 0 };
-const READ = ['overview.read', 'users.read', 'projects.read', 'modules.read', 'plans.read', 'settings.read', 'integrations.read', 'notifications.read', 'audit.read', 'health.read'];
+export const ROLES = ['super_admin', 'admin', 'manager', 'support', 'analyst', 'viewer', 'user'];
+const RANK = { super_admin: 6, admin: 5, manager: 4, support: 3, analyst: 2, viewer: 1, user: 0 };
+// Every permission, grouped by area, with the plain-English action name the console shows in the role matrix.
+export const PERMISSION_CATALOG = [
+  { area: 'Dashboard', perms: [['overview.read', 'View']] },
+  { area: 'Users', perms: [['users.read', 'View'], ['users.create', 'Create'], ['users.write', 'Edit'], ['users.suspend', 'Suspend'], ['users.reset', 'Reset access'], ['users.delete', 'Delete'], ['sessions.revoke', 'Sign out'], ['roles.grant', 'Change roles']] },
+  { area: 'Clients', perms: [['clients.read', 'View'], ['clients.create', 'Create'], ['clients.write', 'Edit'], ['clients.suspend', 'Suspend'], ['clients.delete', 'Delete']] },
+  { area: 'Websites', perms: [['projects.read', 'View'], ['projects.write', 'Edit'], ['projects.delete', 'Delete']] },
+  { area: 'Jobs & activity', perms: [['jobs.read', 'View'], ['jobs.retry', 'Retry']] },
+  { area: 'Modules', perms: [['modules.read', 'View'], ['modules.write', 'Edit & publish']] },
+  { area: 'Sidebar', perms: [['nav.read', 'View'], ['nav.write', 'Edit drafts'], ['nav.publish', 'Publish']] },
+  { area: 'Plans (billing)', perms: [['plans.read', 'View'], ['plans.write', 'Edit']] },
+  { area: 'Integrations', perms: [['integrations.read', 'View'], ['integrations.write', 'Edit & test'], ['secrets.write', 'Change API keys']] },
+  { area: 'Settings', perms: [['settings.read', 'View'], ['settings.write', 'Edit & publish'], ['backups.manage', 'Backups']] },
+  { area: 'Notifications', perms: [['notifications.read', 'View'], ['notifications.write', 'Send']] },
+  { area: 'Audit log', perms: [['audit.read', 'View']] },
+  { area: 'System health', perms: [['health.read', 'View']] },
+];
+const ALL_PERMS = PERMISSION_CATALOG.flatMap((g) => g.perms.map((p) => p[0]));
+const READ = ALL_PERMS.filter((p) => p.endsWith('.read'));
 export const PERMISSIONS = {
   super_admin: ['*'],
-  admin: [...READ, 'users.write', 'users.suspend', 'users.create', 'users.reset', 'sessions.revoke', 'projects.write', 'projects.delete',
-    'modules.write', 'plans.write', 'settings.write', 'notifications.write', 'users.delete'],
-  support: [...READ.filter((p) => p !== 'audit.read'), 'sessions.revoke'],
-  read_only: READ,
+  admin: ALL_PERMS.filter((p) => !['roles.grant', 'secrets.write', 'backups.manage'].includes(p)),
+  manager: ['overview.read', 'users.read', 'users.create', 'users.write', 'users.suspend', 'users.reset', 'sessions.revoke',
+    'clients.read', 'clients.create', 'clients.write', 'clients.suspend', 'projects.read', 'projects.write', 'jobs.read',
+    'modules.read', 'nav.read', 'plans.read', 'integrations.read', 'settings.read', 'notifications.read', 'notifications.write', 'health.read'],
+  support: [...READ.filter((p) => p !== 'audit.read'), 'sessions.revoke', 'jobs.retry'],
+  analyst: ['overview.read', 'users.read', 'clients.read', 'projects.read', 'jobs.read', 'modules.read', 'nav.read', 'plans.read', 'integrations.read', 'health.read'],
+  viewer: READ,
   user: [],
+};
+export const ROLE_INFO = {
+  super_admin: 'Full control of the platform, including roles, API keys and backups.',
+  admin: 'Runs the platform day to day. Cannot change roles, API keys or backups.',
+  manager: 'Manages users, clients and websites. Cannot change features, plans, integrations or settings.',
+  support: 'Helps customers: can see almost everything, sign people out and retry failed jobs.',
+  analyst: 'Looks at usage, jobs and reports. Changes nothing.',
+  viewer: 'Read-only access to every section.',
+  user: 'A normal VSI customer with no admin access.',
 };
 export function makeRoleOf(isAdmin) {
   return (user) => (user && isAdmin(user.email) ? 'super_admin' : (ROLES.includes(user?.role) ? user.role : 'user'));
@@ -215,38 +268,53 @@ export function getSetting(db, key) {
 }
 export const clearSettingsCache = (db) => caches.delete(db);
 
-export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE }) {
+// The plan that applies to a user: their own plan, else their client's plan, else the default plan for new accounts.
+export function effectivePlan(db, userId) {
+  const u = db.prepare('SELECT u.plan_id, c.plan_id AS client_plan_id FROM users u LEFT JOIN clients c ON c.id = u.client_id WHERE u.id = ?').get(userId);
+  const pid = u?.plan_id || u?.client_plan_id || getSetting(db, 'default_plan_id').id;
+  if (!pid) return null;
+  const plan = db.prepare('SELECT id, name, limits_json, modules_json FROM plans WHERE id = ?').get(pid);
+  return plan ? { id: plan.id, name: plan.name, source: u?.plan_id ? 'user' : u?.client_plan_id ? 'client' : 'default', modules: j(plan.modules_json, []), ...j(plan.limits_json, {}) } : null;
+}
+// Whether a module is on for a user, and why. Order: the user's own override, their client's override,
+// the global switch (Module control), then what their plan includes.
+export function moduleAccess(db, userId, mod, { globalOff } = {}) {
+  const o = db.prepare('SELECT enabled FROM user_module_overrides WHERE user_id = ? AND module = ?').get(userId, mod);
+  if (o) return { enabled: !!o.enabled, reason: 'user' };
+  const c = db.prepare('SELECT o.enabled FROM client_module_overrides o JOIN users u ON u.client_id = o.client_id WHERE u.id = ? AND o.module = ?').get(userId, mod);
+  if (c) return { enabled: !!c.enabled, reason: 'client' };
+  const off = globalOff ? globalOff.has(mod) : !!db.prepare('SELECT 1 FROM module_settings WHERE module = ? AND enabled = 0').get(mod);
+  if (off) return { enabled: false, reason: 'global' };
+  const plan = effectivePlan(db, userId);
+  if (plan && Array.isArray(plan.modules) && plan.modules.length && !plan.modules.includes(mod)) return { enabled: false, reason: 'plan' };
+  return { enabled: true, reason: 'default' };
+}
+// Most keywords one website may track: the plan's limit if it sets one, never above the platform-wide cap.
+export function trackedKeywordLimit(db, userId) {
+  const global = getSetting(db, 'research_limits').maxTrackedKeywords;
+  const p = effectivePlan(db, userId);
+  return p?.trackedKeywords != null ? Math.min(Number(p.trackedKeywords), global) : global;
+}
+
+export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE, hooks = {} }) {
   const roleOf = makeRoleOf(isAdmin);
   const deny = (m = 'You do not have permission to do that') => new HttpError(403, m);
 
   // ---------- enforcement used by the request dispatcher ----------
-  const moduleEnabledFor = (userId, mod) => {
-    const o = db.prepare('SELECT enabled FROM user_module_overrides WHERE user_id = ? AND module = ?').get(userId, mod);
-    if (o) return !!o.enabled;
-    const g = db.prepare('SELECT enabled FROM module_settings WHERE module = ?').get(mod);
-    if (g && !g.enabled) return false;
-    const u = db.prepare('SELECT plan_id FROM users WHERE id = ?').get(userId);
-    if (u?.plan_id) {
-      const plan = db.prepare('SELECT modules_json FROM plans WHERE id = ?').get(u.plan_id);
-      const allowed = j(plan?.modules_json, []);
-      if (Array.isArray(allowed) && allowed.length && !allowed.includes(mod)) return false;
-    }
-    return true;
-  };
-  const planLimits = (userId) => {
-    const u = db.prepare('SELECT plan_id FROM users WHERE id = ?').get(userId);
-    const pid = u?.plan_id || getSetting(db, 'default_plan_id').id;
-    if (!pid) return null;
-    const plan = db.prepare('SELECT id, name, limits_json FROM plans WHERE id = ?').get(pid);
-    return plan ? { id: plan.id, name: plan.name, ...j(plan.limits_json, {}) } : null;
-  };
+  const moduleEnabledFor = (userId, mod) => moduleAccess(db, userId, mod).enabled;
+  const planLimits = (userId) => effectivePlan(db, userId);
   const MODULE_OFF = 'This feature is turned off for your account. Contact support if you need it.';
+  const clientOf = (userId) => db.prepare('SELECT c.* FROM clients c JOIN users u ON u.client_id = c.id WHERE u.id = ?').get(userId);
 
   // Called by server.js after the user is resolved and the body is read, before the route handler.
   function guard({ user, route, method, path, body }) {
     const role = roleOf(user);
     const staff = isStaffRole(role);
     if (user && user.status === 'suspended') throw new HttpError(403, 'Your account is suspended. Contact support.');
+    if (user && !staff) {
+      const cl = clientOf(user.id);
+      if (cl?.status === 'suspended') throw new HttpError(403, 'Your organisation’s account is suspended. Contact support.');
+    }
     const m = getSetting(db, 'maintenance');
     const exempt = /^\/api\/(auth\/(login|logout|google)|me$|status$|admin\/|notifications)/.test(path);
     if (m.enabled && !staff && !exempt) throw new HttpError(503, m.message);
@@ -278,6 +346,10 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
         const used = db.prepare('SELECT requests FROM usage_counters WHERE user_id = ? AND module = ? AND day = ?').get(user.id, mod, today())?.requests || 0;
         if (used >= Number(max)) throw new HttpError(429, `Daily limit reached for ${MODULES.find((x) => x.id === mod).label} on your plan (${max} per day). It resets at midnight UTC.`);
       }
+      if (lim?.requestsPerDay != null) {
+        const all = db.prepare('SELECT COALESCE(SUM(requests),0) n FROM usage_counters WHERE user_id = ? AND day = ?').get(user.id, today()).n;
+        if (all >= Number(lim.requestsPerDay)) throw new HttpError(429, `You have used all ${lim.requestsPerDay} actions your plan allows today. It resets at midnight UTC.`);
+      }
     }
     return { userId: user.id, module: mod, counted: method !== 'GET' };
   }
@@ -300,6 +372,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
   // Sign-in policy shared by password and Google login.
   function loginAllowed(u) {
     if (u?.status === 'suspended') throw new HttpError(403, 'Your account is suspended. Contact support.');
+    if (u && !isStaffRole(roleOf(u)) && clientOf(u.id)?.status === 'suspended') throw new HttpError(403, 'Your organisation’s account is suspended. Contact support.');
   }
   const insertLogin = db.prepare('INSERT INTO login_events (user_id, email, method, ok, reason, ip, ua, created_at) VALUES (?,?,?,?,?,?,?,?)');
   function logLogin({ userId = null, email = '', method = 'password', ok, reason = '', ip = '', ua = '' }) {
@@ -329,8 +402,8 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
   });
 
   // ---------- admin routes ----------
-  const audit = db.prepare(`INSERT INTO admin_audit_log (admin_id, admin_email, action, target_type, target_id, before_json, after_json, reason, ip, ok, error, created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const audit = db.prepare(`INSERT INTO admin_audit_log (admin_id, admin_email, action, target_type, target_id, before_json, after_json, reason, ip, ok, error, created_at, request_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const strip = (o) => (o == null ? null : JSON.stringify(o, (k, v) => (/pw_hash|token|secret|refresh|key_enc/i.test(k) ? undefined : v)).slice(0, 4000));
   // Wrap an admin handler: permission check, rate limit, and an audit row for every write (success or failure).
   function adminRoute(method, path, perm, handler, { audited = method !== 'GET', action } = {}) {
@@ -343,10 +416,10 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
       const log = { before: null, after: null, targetType: '', targetId: '' };
       try {
         const out = await handler({ ...ctx, role, log });
-        if (audited) audit.run(user.id, user.email, action || `${method} ${path}`, log.targetType, String(log.targetId), strip(log.before), strip(log.after), String(body?.reason || '').slice(0, 300), String(ip).slice(0, 64), 1, null, Date.now());
+        if (audited) audit.run(user.id, user.email, action || `${method} ${path}`, log.targetType, String(log.targetId), strip(log.before), strip(log.after), String(body?.reason || log.reason || '').slice(0, 300), String(ip).slice(0, 64), 1, null, Date.now(), String(ctx.reqId || ''));
         return out;
       } catch (e) {
-        if (audited) audit.run(user.id, user.email, action || `${method} ${path}`, log.targetType, String(log.targetId), strip(log.before), null, String(body?.reason || '').slice(0, 300), String(ip).slice(0, 64), 0, String(e.message).slice(0, 300), Date.now());
+        if (audited) audit.run(user.id, user.email, action || `${method} ${path}`, log.targetType, String(log.targetId), strip(log.before), null, String(body?.reason || log.reason || '').slice(0, 300), String(ip).slice(0, 64), 0, String(e.message).slice(0, 300), Date.now(), String(ctx.reqId || ''));
         throw e;
       }
     });
@@ -359,7 +432,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
   const needReason = (body) => { const r = String(body.reason || '').trim(); if (r.length < 3) throw bad('Give a short reason for this change'); return r; };
   const publicUser = (u) => u && ({
     id: u.id, email: u.email, name: u.name, role: roleOf(u), storedRole: u.role, status: u.status, suspendedReason: u.suspended_reason || '',
-    planId: u.plan_id, createdAt: u.created_at, lastLoginAt: u.last_login_at, google: !!u.google_sub, password: !String(u.pw_hash || '').startsWith('!'),
+    planId: u.plan_id, clientId: u.client_id ?? null, createdAt: u.created_at, lastLoginAt: u.last_login_at, google: !!u.google_sub, password: !String(u.pw_hash || '').startsWith('!'),
     bootstrapAdmin: isAdmin(u.email),
   });
   const getUser = (id) => { const u = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id)); if (!u) throw new HttpError(404, 'User not found'); return u; };
@@ -374,8 +447,9 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
   adminRoute('GET', '/api/admin/me', 'overview.read', ({ user, role }) => ({ user: { id: user.id, email: user.email, name: user.name, role }, permissions: PERMISSIONS[role] }));
 
   adminRoute('GET', '/api/admin/roles', 'users.read', () => ({
-    roles: ROLES.map((r) => ({ id: r, permissions: PERMISSIONS[r] })),
-    allPermissions: [...new Set([...READ, ...PERMISSIONS.admin, 'roles.grant'])],
+    roles: ROLES.map((r) => ({ id: r, permissions: PERMISSIONS[r], description: ROLE_INFO[r] })),
+    catalog: PERMISSION_CATALOG,
+    allPermissions: ALL_PERMS,
   }), { audited: false });
 
   adminRoute('GET', '/api/admin/overview', 'overview.read', ({ url }) => {
@@ -439,13 +513,15 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const dir = url.searchParams.get('dir') === 'asc' ? 'ASC' : 'DESC';
     const staffOnly = url.searchParams.get('staff') === '1';
     const bootstrap = (process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+    const clientFilter = url.searchParams.get('client');
     const where = `WHERE (lower(u.email) LIKE ? OR lower(u.name) LIKE ?) ${status === 'active' || status === 'suspended' ? 'AND u.status = ?' : ''}
-      ${staffOnly ? `AND (u.role != 'user' ${bootstrap.length ? `OR lower(u.email) IN (${bootstrap.map(() => '?').join(',')})` : ''})` : ''}`;
-    const args = [q, q, ...(status === 'active' || status === 'suspended' ? [status] : []), ...(staffOnly ? bootstrap : [])];
+      ${staffOnly ? `AND (u.role != 'user' ${bootstrap.length ? `OR lower(u.email) IN (${bootstrap.map(() => '?').join(',')})` : ''})` : ''}
+      ${clientFilter === 'none' ? 'AND u.client_id IS NULL' : Number(clientFilter) ? 'AND u.client_id = ?' : ''}`;
+    const args = [q, q, ...(status === 'active' || status === 'suspended' ? [status] : []), ...(staffOnly ? bootstrap : []), ...(Number(clientFilter) ? [Number(clientFilter)] : [])];
     const total = db.prepare(`SELECT COUNT(*) n FROM users u ${where}`).get(...args).n;
-    const rows = db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM projects p WHERE p.user_id = u.id) websites, pl.name plan_name
-      FROM users u LEFT JOIN plans pl ON pl.id = u.plan_id ${where} ORDER BY ${sort} ${dir} NULLS LAST, u.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
-    return { total, users: rows.map((u) => ({ ...publicUser(u), websites: u.websites, planName: u.plan_name })) };
+    const rows = db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM projects p WHERE p.user_id = u.id) websites, pl.name plan_name, c.name client_name, c.status client_status
+      FROM users u LEFT JOIN plans pl ON pl.id = u.plan_id LEFT JOIN clients c ON c.id = u.client_id ${where} ORDER BY ${sort} ${dir} NULLS LAST, u.id DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
+    return { total, users: rows.map((u) => ({ ...publicUser(u), websites: u.websites, planName: u.plan_name, clientName: u.client_name, clientStatus: u.client_status })) };
   });
   adminRoute('GET', '/api/admin/users/:id', 'users.read', ({ params }) => {
     const u = getUser(params.id);
@@ -464,36 +540,55 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
         articles: (() => { try { return db.prepare('SELECT COUNT(*) n FROM content_generation_settings WHERE user_id = ?').get(u.id).n; } catch { return 0; } })(),
       },
       recentAudits: db.prepare('SELECT a.id, p.domain, a.status, a.score, a.created_at FROM audits a JOIN projects p ON p.id = a.project_id WHERE p.user_id = ? ORDER BY a.id DESC LIMIT 5').all(u.id),
-      modules: MODULES.map((m) => ({ id: m.id, label: m.label, enabled: moduleEnabledFor(u.id, m.id) })),
+      modules: MODULES.map((m) => ({ id: m.id, label: m.label, ...moduleAccess(db, u.id, m.id) })),
+      client: u.client_id ? db.prepare('SELECT id, name, status FROM clients WHERE id = ?').get(u.client_id) : null,
+      plan: (() => { const p = effectivePlan(db, u.id); return p ? { id: p.id, name: p.name, source: p.source } : null; })(),
       history: db.prepare("SELECT action, admin_email, reason, ok, created_at FROM admin_audit_log WHERE target_type = 'user' AND target_id = ? ORDER BY id DESC LIMIT 25").all(String(u.id)),
     };
   });
+  const activePlan = (id) => {
+    if (id == null || id === '') return null;
+    const p = db.prepare('SELECT id, active FROM plans WHERE id = ?').get(Number(id));
+    if (!p) throw bad('Unknown plan');
+    if (!p.active) throw bad('That plan is switched off. Switch it on in Plans & limits, or choose another plan.');
+    return p.id;
+  };
+  const getClient = (id) => { const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(Number(id)); if (!c) throw new HttpError(404, 'Client not found'); return c; };
+  // Team-member limit: the client's plan may cap how many accounts belong to it.
+  const assertMemberRoom = (clientId, adding = 1) => {
+    const c = getClient(clientId);
+    if (!c.plan_id) return c;
+    const lim = j(db.prepare('SELECT limits_json FROM plans WHERE id = ?').get(c.plan_id)?.limits_json, {}).members;
+    if (lim == null) return c;
+    const n = db.prepare('SELECT COUNT(*) n FROM users WHERE client_id = ?').get(c.id).n;
+    if (n + adding > Number(lim)) throw new HttpError(409, `${c.name}'s plan allows ${lim} team member${Number(lim) === 1 ? '' : 's'}. Remove someone or change the client's plan first.`);
+    return c;
+  };
   adminRoute('POST', '/api/admin/users', 'users.create', ({ body, log }) => {
     const email = String(body.email || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) throw bad('Enter a valid email address');
     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'An account with this email already exists');
     const name = String(body.name || '').trim().slice(0, 80);
-    const planId = body.planId ? Number(body.planId) : null;
-    if (planId && !db.prepare('SELECT 1 FROM plans WHERE id = ?').get(planId)) throw bad('Unknown plan');
+    const planId = activePlan(body.planId);
+    const clientId = body.clientId ? assertMemberRoom(body.clientId).id : null;
     // Either a one-time temporary password (shown once to the admin) or Google sign-in only.
     const temp = body.tempPassword ? randomBytes(9).toString('base64url') : null;
     const pw = temp ? hashPassword(temp) : '!invited:' + randomBytes(8).toString('hex');
-    const r = db.prepare('INSERT INTO users (email, name, pw_hash, created_at, plan_id) VALUES (?,?,?,?,?)').run(email, name, pw, Date.now(), planId);
-    log.targetType = 'user'; log.targetId = Number(r.lastInsertRowid); log.after = { email, name, planId, signIn: temp ? 'temporary password' : 'Google sign-in' };
+    const r = db.prepare('INSERT INTO users (email, name, pw_hash, created_at, plan_id, client_id) VALUES (?,?,?,?,?,?)').run(email, name, pw, Date.now(), planId, clientId);
+    log.targetType = 'user'; log.targetId = Number(r.lastInsertRowid); log.after = { email, name, planId, clientId, signIn: temp ? 'temporary password' : 'Google sign-in' };
     return { user: publicUser(getUser(r.lastInsertRowid)), tempPassword: temp };
   }, { action: 'user.create' });
   adminRoute('PATCH', '/api/admin/users/:id', 'users.write', ({ user, params, body, log }) => {
     const t = getUser(params.id);
     assertCanManage(user, t, { self: !('role' in body) && !('status' in body) });
-    log.targetType = 'user'; log.targetId = t.id; log.before = { name: t.name, planId: t.plan_id };
+    log.targetType = 'user'; log.targetId = t.id; log.before = { name: t.name, planId: t.plan_id, clientId: t.client_id };
     const name = 'name' in body ? String(body.name || '').trim().slice(0, 80) : t.name;
     let planId = t.plan_id;
-    if ('planId' in body) {
-      planId = body.planId == null || body.planId === '' ? null : Number(body.planId);
-      if (planId && !db.prepare('SELECT 1 FROM plans WHERE id = ?').get(planId)) throw bad('Unknown plan');
-    }
-    db.prepare('UPDATE users SET name = ?, plan_id = ? WHERE id = ?').run(name, planId, t.id);
-    log.after = { name, planId };
+    if ('planId' in body && Number(body.planId || 0) !== Number(t.plan_id || 0)) planId = activePlan(body.planId);
+    let clientId = t.client_id;
+    if ('clientId' in body && Number(body.clientId || 0) !== Number(t.client_id || 0)) clientId = body.clientId ? assertMemberRoom(body.clientId).id : null;
+    db.prepare('UPDATE users SET name = ?, plan_id = ?, client_id = ? WHERE id = ?').run(name, planId, clientId, t.id);
+    log.after = { name, planId, clientId };
     return { user: publicUser(getUser(t.id)) };
   }, { action: 'user.update' });
   adminRoute('POST', '/api/admin/users/:id/role', 'roles.grant', ({ user, params, body, log }) => {
@@ -567,6 +662,139 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     log.after = { module: params.module, override: body.enabled == null ? 'default' : !!body.enabled };
     return { module: params.module, enabled: moduleEnabledFor(t.id, params.module) };
   }, { action: 'user.module_override' });
+
+  // ----- clients (companies that group user accounts) -----
+  const shapeClient = (c) => c && ({
+    id: c.id, name: c.name, status: c.status, suspendedReason: c.suspended_reason, planId: c.plan_id, notes: c.notes, createdAt: c.created_at, updatedAt: c.updated_at,
+  });
+  adminRoute('GET', '/api/admin/clients', 'clients.read', ({ url }) => {
+    const { limit, offset } = page(url);
+    const q = `%${String(url.searchParams.get('q') || '').trim().toLowerCase()}%`;
+    const status = ['active', 'suspended'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : null;
+    const where = `WHERE lower(c.name) LIKE ? ${status ? 'AND c.status = ?' : ''}`;
+    const args = [q, ...(status ? [status] : [])];
+    const total = db.prepare(`SELECT COUNT(*) n FROM clients c ${where}`).get(...args).n;
+    const rows = db.prepare(`SELECT c.*, p.name plan_name, (SELECT COUNT(*) FROM users u WHERE u.client_id = c.id) members,
+        (SELECT COUNT(*) FROM projects pr JOIN users u ON u.id = pr.user_id WHERE u.client_id = c.id) websites
+      FROM clients c LEFT JOIN plans p ON p.id = c.plan_id ${where} ORDER BY c.name COLLATE NOCASE LIMIT ? OFFSET ?`).all(...args, limit, offset);
+    return { total, clients: rows.map((c) => ({ ...shapeClient(c), planName: c.plan_name, members: c.members, websites: c.websites })) };
+  });
+  adminRoute('GET', '/api/admin/clients/:id', 'clients.read', ({ params }) => {
+    const c = getClient(params.id);
+    const members = db.prepare(`SELECT u.*, (SELECT COUNT(*) FROM projects p WHERE p.user_id = u.id) websites FROM users u WHERE u.client_id = ? ORDER BY u.email`).all(c.id);
+    const anyMember = members[0]?.id;
+    const ov = new Map(db.prepare('SELECT module, enabled FROM client_module_overrides WHERE client_id = ?').all(c.id).map((o) => [o.module, !!o.enabled]));
+    const globalOff = new Set(db.prepare('SELECT module FROM module_settings WHERE enabled = 0').all().map((r) => r.module));
+    const plan = c.plan_id ? db.prepare('SELECT id, name, limits_json, modules_json FROM plans WHERE id = ?').get(c.plan_id) : null;
+    const planModules = j(plan?.modules_json, []);
+    return {
+      client: { ...shapeClient(c), planName: plan?.name || null, memberLimit: j(plan?.limits_json, {}).members ?? null },
+      members: members.map((u) => ({ ...publicUser(u), websites: u.websites })),
+      websites: db.prepare(`SELECT p.id, p.domain, p.name, p.disabled, p.created_at, u.email owner_email, u.id user_id,
+          (SELECT score FROM audits a WHERE a.project_id = p.id AND a.status = 'done' ORDER BY a.id DESC LIMIT 1) health
+        FROM projects p JOIN users u ON u.id = p.user_id WHERE u.client_id = ? ORDER BY p.domain`).all(c.id),
+      // What the client gets for each feature before any per-user override.
+      modules: MODULES.map((m) => {
+        const override = ov.has(m.id) ? ov.get(m.id) : null;
+        const enabled = override != null ? override : !globalOff.has(m.id) && !(planModules.length && !planModules.includes(m.id));
+        const reason = override != null ? 'client' : globalOff.has(m.id) ? 'global' : planModules.length && !planModules.includes(m.id) ? 'plan' : 'default';
+        return { id: m.id, label: m.label, group: m.group, enabled, override, reason };
+      }),
+      audits: db.prepare(`SELECT a.id, p.domain, a.status, a.score, a.created_at, u.email FROM audits a JOIN projects p ON p.id = a.project_id JOIN users u ON u.id = p.user_id
+        WHERE u.client_id = ? ORDER BY a.id DESC LIMIT 15`).all(c.id),
+      usage: db.prepare(`SELECT uc.module, SUM(uc.requests) requests, SUM(uc.errors) errors FROM usage_counters uc JOIN users u ON u.id = uc.user_id
+        WHERE u.client_id = ? AND uc.day >= ? GROUP BY uc.module ORDER BY requests DESC`).all(c.id, new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)),
+      history: db.prepare("SELECT action, admin_email, reason, ok, created_at FROM admin_audit_log WHERE target_type = 'client' AND target_id = ? ORDER BY id DESC LIMIT 25").all(String(c.id)),
+      sampleMember: anyMember || null,
+    };
+  });
+  adminRoute('POST', '/api/admin/clients', 'clients.create', ({ body, log }) => {
+    const name = String(body.name || '').trim().slice(0, 120);
+    if (name.length < 2) throw bad('Give the client a name');
+    if (db.prepare('SELECT 1 FROM clients WHERE lower(name) = lower(?)').get(name)) throw new HttpError(409, 'A client with this name already exists');
+    const planId = activePlan(body.planId);
+    const now = Date.now();
+    const r = db.prepare('INSERT INTO clients (name, plan_id, notes, created_at, updated_at) VALUES (?,?,?,?,?)').run(name, planId, String(body.notes || '').trim().slice(0, 1000), now, now);
+    log.targetType = 'client'; log.targetId = Number(r.lastInsertRowid); log.after = { name, planId };
+    return { client: shapeClient(getClient(r.lastInsertRowid)) };
+  }, { action: 'client.create' });
+  adminRoute('PATCH', '/api/admin/clients/:id', 'clients.write', ({ params, body, log }) => {
+    const c = getClient(params.id);
+    const name = 'name' in body ? String(body.name || '').trim().slice(0, 120) : c.name;
+    if (name.length < 2) throw bad('Give the client a name');
+    if (db.prepare('SELECT 1 FROM clients WHERE lower(name) = lower(?) AND id != ?').get(name, c.id)) throw new HttpError(409, 'A client with this name already exists');
+    let planId = c.plan_id;
+    if ('planId' in body && Number(body.planId || 0) !== Number(c.plan_id || 0)) {
+      planId = activePlan(body.planId);
+      const lim = planId ? j(db.prepare('SELECT limits_json FROM plans WHERE id = ?').get(planId)?.limits_json, {}).members : null;
+      const n = db.prepare('SELECT COUNT(*) n FROM users WHERE client_id = ?').get(c.id).n;
+      if (lim != null && n > Number(lim)) throw new HttpError(409, `That plan allows ${lim} team member${Number(lim) === 1 ? '' : 's'}, but ${c.name} has ${n}. Remove members first.`);
+    }
+    const notes = 'notes' in body ? String(body.notes || '').trim().slice(0, 1000) : c.notes;
+    log.targetType = 'client'; log.targetId = c.id; log.before = { name: c.name, planId: c.plan_id, notes: c.notes };
+    db.prepare('UPDATE clients SET name = ?, plan_id = ?, notes = ?, updated_at = ? WHERE id = ?').run(name, planId, notes, Date.now(), c.id);
+    log.after = { name, planId, notes };
+    return { client: shapeClient(getClient(c.id)) };
+  }, { action: 'client.update' });
+  adminRoute('POST', '/api/admin/clients/:id/status', 'clients.suspend', ({ params, body, log }) => {
+    const c = getClient(params.id);
+    const status = body.status === 'suspended' ? 'suspended' : 'active';
+    const reason = needReason(body);
+    log.targetType = 'client'; log.targetId = c.id; log.before = { status: c.status }; log.after = { status };
+    db.prepare('UPDATE clients SET status = ?, suspended_reason = ?, updated_at = ? WHERE id = ?').run(status, status === 'suspended' ? reason : '', Date.now(), c.id);
+    let signedOut = 0;
+    if (status === 'suspended') {
+      // Members are signed out everywhere at once; staff accounts that happen to be members keep access.
+      const ids = db.prepare('SELECT id, email, role FROM users WHERE client_id = ?').all(c.id).filter((u) => !isStaffRole(roleOf(u))).map((u) => u.id);
+      for (const id of ids) signedOut += db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id).changes;
+      hooks.onAccountChange?.(ids);
+    }
+    return { client: shapeClient(getClient(c.id)), signedOut };
+  }, { action: 'client.status' });
+  adminRoute('POST', '/api/admin/clients/:id/members', 'clients.write', ({ user, params, body, log }) => {
+    const c = assertMemberRoom(params.id);
+    const t = body.userId ? getUser(body.userId) : db.prepare('SELECT * FROM users WHERE email = ?').get(String(body.email || '').trim().toLowerCase());
+    if (!t) throw new HttpError(404, 'No account has that email');
+    if (t.client_id === c.id) throw new HttpError(409, `${t.email} is already a member of ${c.name}`);
+    if (t.id !== user.id) assertCanManage(user, t);
+    log.targetType = 'client'; log.targetId = c.id; log.before = { member: t.email, from: t.client_id }; log.after = { member: t.email, to: c.id };
+    db.prepare('UPDATE users SET client_id = ? WHERE id = ?').run(c.id, t.id);
+    hooks.onAccountChange?.([t.id]);
+    return { ok: true };
+  }, { action: 'client.member_add' });
+  adminRoute('DELETE', '/api/admin/clients/:id/members/:userId', 'clients.write', ({ user, params, log }) => {
+    const c = getClient(params.id);
+    const t = getUser(params.userId);
+    if (t.client_id !== c.id) throw new HttpError(404, 'That account is not a member of this client');
+    if (t.id !== user.id) assertCanManage(user, t);
+    log.targetType = 'client'; log.targetId = c.id; log.before = { member: t.email }; log.after = { removed: t.email };
+    db.prepare('UPDATE users SET client_id = NULL WHERE id = ?').run(t.id);
+    hooks.onAccountChange?.([t.id]);
+    return { ok: true };
+  }, { action: 'client.member_remove' });
+  adminRoute('PUT', '/api/admin/clients/:id/modules/:module', 'modules.write', ({ params, body, log }) => {
+    const c = getClient(params.id);
+    if (!MODULE_IDS.has(params.module)) throw new HttpError(404, 'Unknown module');
+    const before = db.prepare('SELECT enabled FROM client_module_overrides WHERE client_id = ? AND module = ?').get(c.id, params.module);
+    log.targetType = 'client'; log.targetId = c.id; log.before = { module: params.module, override: before ? !!before.enabled : 'default' };
+    if (body.enabled == null) db.prepare('DELETE FROM client_module_overrides WHERE client_id = ? AND module = ?').run(c.id, params.module);
+    else db.prepare('INSERT INTO client_module_overrides (client_id, module, enabled, updated_at) VALUES (?,?,?,?) ON CONFLICT(client_id, module) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at')
+      .run(c.id, params.module, body.enabled ? 1 : 0, Date.now());
+    log.after = { module: params.module, override: body.enabled == null ? 'default' : !!body.enabled };
+    hooks.onAccountChange?.(db.prepare('SELECT id FROM users WHERE client_id = ?').all(c.id).map((u) => u.id));
+    return { module: params.module, override: body.enabled == null ? null : !!body.enabled };
+  }, { action: 'client.module_override' });
+  adminRoute('DELETE', '/api/admin/clients/:id', 'clients.delete', ({ params, url, log }) => {
+    const c = getClient(params.id);
+    if (String(url.searchParams.get('confirm') || '').trim().toLowerCase() !== c.name.toLowerCase()) throw bad(`Type the client name (${c.name}) to confirm`);
+    const reason = String(url.searchParams.get('reason') || '').trim();
+    if (reason.length < 3) throw bad('Give a short reason for this change');
+    const members = db.prepare('SELECT COUNT(*) n FROM users WHERE client_id = ?').get(c.id).n;
+    log.targetType = 'client'; log.targetId = c.id; log.before = { name: c.name, members, reason };
+    // Deleting a client never deletes accounts or websites: members simply become independent accounts.
+    db.prepare('DELETE FROM clients WHERE id = ?').run(c.id);
+    return { ok: true, membersDetached: members };
+  }, { action: 'client.delete' });
 
   // ----- websites (projects) -----
   adminRoute('GET', '/api/admin/projects', 'projects.read', ({ url }) => {
@@ -756,7 +984,16 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     if (!name) throw bad('Give the plan a name');
     const limits = body.limits && typeof body.limits === 'object' ? body.limits : j(existing.limits_json, {});
     const out = {};
-    if (limits.projects != null && limits.projects !== '') { const n = Math.round(Number(limits.projects)); if (!(n >= 0 && n <= 10000)) throw bad('Website limit must be 0–10000'); out.projects = n; }
+    const lim = (key, label, max) => {
+      if (limits[key] == null || limits[key] === '') return;
+      const n = Math.round(Number(limits[key]));
+      if (!(n >= 0 && n <= max)) throw bad(`${label} must be between 0 and ${max}`);
+      out[key] = n;
+    };
+    lim('projects', 'Website limit', 10000);
+    lim('members', 'Team member limit', 10000);
+    lim('trackedKeywords', 'Tracked keywords per website', 1000);
+    lim('requestsPerDay', 'Actions per day', 10_000_000);
     out.daily = {};
     for (const [k, v] of Object.entries(limits.daily || {})) {
       if (!MODULE_IDS.has(k)) throw bad(`Unknown module in limits: ${k}`);
@@ -765,10 +1002,11 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
       out.daily[k] = n;
     }
     const modules = Array.isArray(body.modules) ? body.modules.filter((m) => MODULE_IDS.has(m)) : j(existing.modules_json, []);
-    return { name, description: String(body.description ?? existing.description ?? '').trim().slice(0, 300), limits: out, modules };
+    const active = 'active' in body ? !!body.active : existing.active == null ? true : !!existing.active;
+    return { name, description: String(body.description ?? existing.description ?? '').trim().slice(0, 300), limits: out, modules, active };
   };
-  const shapePlan = (p) => ({ id: p.id, name: p.name, description: p.description, limits: j(p.limits_json, {}), modules: j(p.modules_json, []),
-    users: db.prepare('SELECT COUNT(*) n FROM users WHERE plan_id = ?').get(p.id).n, updatedAt: p.updated_at });
+  const shapePlan = (p) => ({ id: p.id, name: p.name, description: p.description, active: p.active == null ? true : !!p.active, limits: j(p.limits_json, {}), modules: j(p.modules_json, []),
+    users: db.prepare('SELECT COUNT(*) n FROM users WHERE plan_id = ?').get(p.id).n, clients: db.prepare('SELECT COUNT(*) n FROM clients WHERE plan_id = ?').get(p.id).n, updatedAt: p.updated_at });
   adminRoute('GET', '/api/admin/plans', 'plans.read', () => ({
     plans: db.prepare('SELECT * FROM plans ORDER BY id').all().map(shapePlan),
     defaultPlanId: getSetting(db, 'default_plan_id').id,
@@ -778,7 +1016,7 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const p = cleanPlan(body);
     if (db.prepare('SELECT 1 FROM plans WHERE name = ?').get(p.name)) throw new HttpError(409, 'A plan with this name already exists');
     const now = Date.now();
-    const r = db.prepare('INSERT INTO plans (name, description, limits_json, modules_json, created_at, updated_at) VALUES (?,?,?,?,?,?)').run(p.name, p.description, JSON.stringify(p.limits), JSON.stringify(p.modules), now, now);
+    const r = db.prepare('INSERT INTO plans (name, description, limits_json, modules_json, active, created_at, updated_at) VALUES (?,?,?,?,?,?,?)').run(p.name, p.description, JSON.stringify(p.limits), JSON.stringify(p.modules), p.active ? 1 : 0, now, now);
     log.targetType = 'plan'; log.targetId = Number(r.lastInsertRowid); log.after = p;
     return { plan: shapePlan(db.prepare('SELECT * FROM plans WHERE id = ?').get(r.lastInsertRowid)) };
   }, { action: 'plan.create' });
@@ -788,14 +1026,21 @@ export function registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMA
     const p = cleanPlan(body, ex);
     if (db.prepare('SELECT 1 FROM plans WHERE name = ? AND id != ?').get(p.name, ex.id)) throw new HttpError(409, 'A plan with this name already exists');
     log.targetType = 'plan'; log.targetId = ex.id; log.before = shapePlan(ex); log.after = p;
-    db.prepare('UPDATE plans SET name = ?, description = ?, limits_json = ?, modules_json = ?, updated_at = ? WHERE id = ?').run(p.name, p.description, JSON.stringify(p.limits), JSON.stringify(p.modules), Date.now(), ex.id);
+    db.prepare('UPDATE plans SET name = ?, description = ?, limits_json = ?, modules_json = ?, active = ?, updated_at = ? WHERE id = ?').run(p.name, p.description, JSON.stringify(p.limits), JSON.stringify(p.modules), p.active ? 1 : 0, Date.now(), ex.id);
     return { plan: shapePlan(db.prepare('SELECT * FROM plans WHERE id = ?').get(ex.id)) };
   }, { action: 'plan.update' });
+  adminRoute('GET', '/api/admin/plans/:id/history', 'plans.read', ({ params }) => {
+    const id = Number(params.id);
+    const rows = db.prepare(`SELECT id, action, admin_email, target_type, target_id, before_json, after_json, reason, ok, created_at FROM admin_audit_log
+      WHERE ok = 1 AND ((target_type = 'plan' AND target_id = ?) OR (action IN ('user.update','user.create','client.update','client.create') AND (after_json LIKE ? OR before_json LIKE ?)))
+      ORDER BY id DESC LIMIT 50`).all(String(id), `%"planId":${id}%`, `%"planId":${id}%`);
+    return { history: rows.map((e) => ({ ...e, before: j(e.before_json, null), after: j(e.after_json, null), before_json: undefined, after_json: undefined })) };
+  }, { audited: false });
   adminRoute('DELETE', '/api/admin/plans/:id', 'plans.write', ({ params, log }) => {
     const ex = db.prepare('SELECT * FROM plans WHERE id = ?').get(Number(params.id));
     if (!ex) throw new HttpError(404, 'Plan not found');
-    const n = db.prepare('SELECT COUNT(*) n FROM users WHERE plan_id = ?').get(ex.id).n;
-    if (n) throw new HttpError(409, `${n} account${n > 1 ? 's are' : ' is'} on this plan. Move them to another plan first.`);
+    const n = db.prepare('SELECT COUNT(*) n FROM users WHERE plan_id = ?').get(ex.id).n + db.prepare('SELECT COUNT(*) n FROM clients WHERE plan_id = ?').get(ex.id).n;
+    if (n) throw new HttpError(409, `${n} account${n > 1 ? 's or clients are' : ' or client is'} on this plan. Move them to another plan first, or switch the plan off instead.`);
     if (getSetting(db, 'default_plan_id').id === ex.id) throw new HttpError(409, 'This is the default plan for new accounts. Choose another default first.');
     log.targetType = 'plan'; log.targetId = ex.id; log.before = shapePlan(ex);
     db.prepare('DELETE FROM plans WHERE id = ?').run(ex.id);
