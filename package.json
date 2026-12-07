@@ -3,11 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Super Admin Control Center for ValGrow Search Intelligence (VSI). A thin gateway over VSI's /api/admin/* API.",
-  "engines": { "node": ">=22.13" },
+  "description": "Super Admin Control Center for ValGrow Search Intelligence (VSI). A gateway and UI over VSI's /api/admin/* API, plus the small VSI admin layer that API needs.",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
-    "check": "node --check server/server.js && node --check app/app.js"
+    "test": "node scripts/layer.mjs ensure && node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "check": "node --check server/server.js && node --check app/app.js && node --check scripts/layer.mjs && node --check scripts/dev.mjs",
+    "dev": "node scripts/dev.mjs",
+    "layer:sandbox": "node scripts/layer.mjs sandbox",
+    "layer:export": "node scripts/layer.mjs export",
+    "layer:test": "node scripts/layer.mjs test",
+    "layer:apply": "node scripts/layer.mjs apply"
   }
 }

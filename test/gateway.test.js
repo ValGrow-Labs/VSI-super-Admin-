@@ -1,5 +1,6 @@
 // End-to-end tests: this Super Admin gateway in front of a REAL in-memory VSI instance (no mocked VSI).
-// VSI is imported from VSI_REPO_DIR (default: the sibling checkout ../vsi-valgrow-search).
+// VSI comes from the sandbox (a clone of VSI with the admin layer applied, built by scripts/layer.mjs). Your real VSI
+// checkout is never touched. Set VSI_REPO_DIR to test against another VSI that already has the layer.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -7,9 +8,9 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAdminServer } from '../server/server.js';
 
-const VSI_DIR = resolve(process.env.VSI_REPO_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '../../vsi-valgrow-search'));
+const VSI_DIR = resolve(process.env.VSI_REPO_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '../.sandbox/vsi'));
 const hasVsi = existsSync(resolve(VSI_DIR, 'server/admin.js'));
-const skip = hasVsi ? false : `VSI checkout with the admin layer not found at ${VSI_DIR} (set VSI_REPO_DIR)`;
+const skip = hasVsi ? false : `VSI sandbox with the admin layer not found at ${VSI_DIR} (run: npm run layer:sandbox)`;
 
 let vsi, admin, vsiBase, adminBase, db;
 const jar = {};
@@ -122,4 +123,34 @@ test('sign-out ends the admin session and the VSI session behind it', { skip }, 
   assert.equal((await A('DELETE', '/api/session')).status, 200);
   assert.equal((await A('GET', '/api/overview')).status, 401);
   assert.equal((await A('GET', '/api/session')).data.user, null);
+});
+
+test('through the gateway: admin adds a website, switches it off, and deletes a client with safeguards', { skip }, async () => {
+  await A('POST', '/api/session', { email: 'owner@vsi.test', password: 'password123' });
+  const created = await A('POST', '/api/users', { email: 'gateway-client@vsi.test', name: 'Gateway Client', tempPassword: true });
+  assert.equal(created.status, 200);
+  assert.ok(created.data.tempPassword);
+  const uid = created.data.user.id;
+  const site = await A('POST', '/api/projects', { userId: uid, domain: 'gateway-site.example' });
+  assert.equal(site.status, 200);
+  const pid = site.data.project.id;
+  assert.equal((await A('PATCH', `/api/projects/${pid}`, { disabled: true, reason: 'gateway test' })).status, 200);
+  const login = await call(vsiBase, 'POST', '/api/auth/login', { email: 'gateway-client@vsi.test', password: created.data.tempPassword }, 'v-gw');
+  assert.equal(login.status, 200);
+  assert.equal((await call(vsiBase, 'GET', `/api/projects/${pid}/audits`, undefined, 'v-gw')).status, 403);
+  assert.equal((await A('DELETE', `/api/users/${uid}?confirm=nope&reason=testing%20delete`)).status, 400);
+  const del = await A('DELETE', `/api/users/${uid}?confirm=gateway-client%40vsi.test&reason=testing%20delete`);
+  assert.equal(del.status, 200);
+  assert.equal(del.data.websitesDeleted, 1);
+  assert.equal((await call(vsiBase, 'GET', '/api/projects', undefined, 'v-gw')).status, 401);
+});
+
+test('audit log can be filtered by result and period through the gateway', { skip }, async () => {
+  const all = await A('GET', '/api/audit-log?limit=100');
+  const refused = await A('GET', '/api/audit-log?result=refused&limit=100');
+  assert.equal(refused.status, 200);
+  assert.ok(refused.data.entries.every((e) => e.ok === 0));
+  assert.ok(all.data.total >= refused.data.total);
+  assert.equal((await A('GET', '/api/audit-log?days=1')).status, 200);
+  await A('DELETE', '/api/session');
 });

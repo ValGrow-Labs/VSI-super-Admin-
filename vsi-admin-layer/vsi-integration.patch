@@ -1,0 +1,342 @@
+diff --git a/app/app.js b/app/app.js
+index 36d7d4a..e3cf120 100644
+--- a/app/app.js
++++ b/app/app.js
+@@ -12,7 +12,7 @@ import { welcomePage, needsWelcome, startHere, bindStartHere, sidebarTip } from
+ import { introPage, mock, introResults, initIntro } from './intro.js';
+ 
+ const root = document.getElementById('root');
+-const state = { user: null, projects: [], status: null, projectId: Number(localStorage.getItem('vs_project')) || null };
++const state = { user: null, projects: [], status: null, off: new Set(), projectId: Number(localStorage.getItem('vs_project')) || null };
+ let pollTimer = null, authTimer = null;
+ 
+ // ---------- helpers ----------
+@@ -225,7 +225,7 @@ function shell(active, inner) {
+     return;
+   }
+ 
+-  const groups = NAV.map((g) => {
++  const groups = NAV.map((g) => ({ ...g, items: g.items.filter(([hash]) => !state.off.has(hash)) })).filter((g) => g.link || g.items.length).map((g) => {
+     if (g.link) {
+       const on = g.keys.includes(active);
+       return `<a class="ng-link${on ? ' active' : ''}" href="#/${g.link}" ${on ? 'aria-current="page"' : ''} data-label="${esc(g.t)}" data-desc="${esc(NAV_DESC[g.link] || '')}">${sp(g.ic)}<span>${g.t}</span></a>`;
+@@ -1067,7 +1067,8 @@ async function rankPage(id) {
+ 
+ // ---------- router ----------
+ function schedulePoll(fn, ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => { if (document.getElementById('crawl-n') || /rank|audit/.test(location.hash)) fn(); }, ms); }
+-async function loadProjects() { state.projects = (await api('GET', '/projects')).projects; if (!state.projects.some((p) => p.id === state.projectId)) state.projectId = state.projects[0]?.id ?? null; }
++async function loadModules() { try { state.off = new Set((await api('GET', '/me/modules')).disabledHashes || []); } catch { state.off = new Set(); } }
++async function loadProjects() { const [, r] = await Promise.all([loadModules(), api('GET', '/projects')]); state.projects = r.projects; if (!state.projects.some((p) => p.id === state.projectId)) state.projectId = state.projects[0]?.id ?? null; }
+ 
+ async function route() {
+   clearTimeout(pollTimer); clearTimeout(authTimer);
+@@ -1089,6 +1090,7 @@ async function route() {
+     }
+     if (seg[0] === 'login' || seg[0] === 'signup') { location.hash = '#/'; return; }
+     if (!state.projects.length || !seg.length) await loadProjects();
++    if (state.off.has(seg[0])) return shell(seg[0], `<div class="np"><div class="dash-head"><div><h1>${esc(TITLES[{ keywords: 'key', lists: 'list', competitors: 'comp', backlinks: 'back', prompts: 'prompts' }[seg[0]] || seg[0]] || 'This feature')}</h1><p class="status">Not available on your account</p></div></div><section class="card np-card"><div class="np-copy"><p>This feature is turned off for your account. Contact support if you need it.</p><a class="btn" href="#/">Back to dashboard</a></div></section></div>`);
+     if (seg[0] === 'welcome') return welcomePage({ root, state, api, setProject, loadProjects, openAgent });
+     if (!seg.length && needsWelcome(state.user, state.projects)) { location.hash = '#/welcome'; return; }
+     if (!seg.length) return await dashboard();
+@@ -1111,12 +1113,21 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
+ Object.assign(extra, installSiteChecks({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
+ Object.assign(extra, installIndexNow({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
+ initAgent({ state, currentProject, route });
++async function showNotices() {
++  try {
++    const { notifications } = await api('GET', '/notifications');
++    for (const n of notifications.filter((x) => !x.read).slice(0, 3).reverse()) {
++      toast(n.body ? `${n.title}: ${n.body}` : n.title, n.level === 'warn');
++      api('POST', `/notifications/${n.id}/read`, {}).catch(() => {});
++    }
++  } catch { /* announcements are optional */ }
++}
+ window.addEventListener('hashchange', route);
+ (async () => {
+   try {
+     state.status = await api('GET', '/status');
+     state.user = (await api('GET', '/me')).user;
+-    if (state.user) await loadProjects();
++    if (state.user) { await loadProjects(); showNotices(); }
+   } catch (e) { root.innerHTML = `<div class="auth-wrap"><div class="err">Cannot reach the server: ${esc(e.message)}</div></div>`; return; }
+   route();
+ })();
+diff --git a/server/agent.js b/server/agent.js
+index 2defc30..3abd27c 100644
+--- a/server/agent.js
++++ b/server/agent.js
+@@ -1,5 +1,6 @@
+ // Agent work screen: POST /api/agent/run streams what a long task is really doing (see docs/AGENT-SCREEN.md).
+ // Every event comes from the code doing the work: real autocomplete calls, real page fetches, the model's real text.
++import { getSetting } from './admin.js';
+ import { rateLimit } from './auth.js';
+ import { renderFallback } from './providers/render.js';
+ import { safeFetch } from './net.js';
+@@ -126,9 +127,9 @@ export function registerAgent({ add, db, ownProject, HttpError, bad, opts, audit
+         const project = ownProject(user, body.projectId);
+         if (db.prepare("SELECT 1 FROM audits WHERE project_id = ? AND status IN ('queued','running')").get(project.id)) throw new HttpError(409, 'An audit is already running for this project');
+         if (!rateLimit(`audit:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly audit limit reached');
+-        plan = { project, startUrl: `https://${project.domain}/`, maxPages: Math.max(5, Math.min(100, Number(body.max_pages) || 50)) };
++        plan = { project, startUrl: `https://${project.domain}/`, maxPages: Math.max(5, Math.min(getSetting(db, 'audit_limits').maxPages, Number(body.max_pages) || 50)) };
+       } else if (body.url) {
+-        plan = { startUrl: toUrl(body.url), maxPages: Math.max(5, Math.min(100, Number(body.max_pages) || 25)) };
++        plan = { startUrl: toUrl(body.url), maxPages: Math.max(5, Math.min(getSetting(db, 'audit_limits').maxPages, Number(body.max_pages) || 25)) };
+       } else throw bad('Choose a website or enter a URL to audit');
+     } else if (task === 'fix') {
+       plan = prepareFix(user, body);
+@@ -138,6 +139,7 @@ export function registerAgent({ add, db, ownProject, HttpError, bad, opts, audit
+       const project = body.projectId != null && body.projectId !== '' ? ownProject(user, body.projectId) : null;
+       const rawUrl = String(body.websiteUrl || body.url || '').trim();
+       if (String(body.brandName || '').trim().length < 2 && !project) throw bad('Enter a brand name (at least 2 characters)');
++      const cd = getSetting(db, 'content_defaults'); // admin-set defaults for fields the user left empty
+       plan = {
+         keyword, cc: country(body.country), url: rawUrl ? toUrl(rawUrl) : null, project, userId: user.id,
+         brandName: String(body.brandName || '').trim().slice(0, 120),
+@@ -145,10 +147,10 @@ export function registerAgent({ add, db, ownProject, HttpError, bad, opts, audit
+         productsServices: String(body.productsServices || '').trim().slice(0, 1200),
+         targetAudience: String(body.targetAudience || '').trim().slice(0, 200),
+         targetLocation: String(body.targetLocation || '').trim().slice(0, 120),
+-        mentionStyle: ['natural', 'moderate', 'promotional'].includes(body.mentionStyle) ? body.mentionStyle : 'natural',
+-        objective: ['educate', 'compare', 'convert', 'thought_leadership'].includes(body.objective) ? body.objective : 'educate',
+-        words: Math.max(300, Math.min(1500, Number(body.words) || 800)),
+-        tone: ['professional', 'friendly', 'authoritative', 'casual'].includes(body.tone) ? body.tone : 'professional',
++        mentionStyle: ['natural', 'moderate', 'promotional'].includes(body.mentionStyle) ? body.mentionStyle : cd.mentionStyle,
++        objective: ['educate', 'compare', 'convert', 'thought_leadership'].includes(body.objective) ? body.objective : cd.objective,
++        words: Math.max(300, Math.min(1500, Number(body.words) || cd.words)),
++        tone: ['professional', 'friendly', 'authoritative', 'casual'].includes(body.tone) ? body.tone : cd.tone,
+       };
+     }
+     if (task === 'fix' && !rateLimit(`fix:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly limit reached for GitHub fix runs');
+diff --git a/server/auth.js b/server/auth.js
+index 4844ef0..00825ef 100644
+--- a/server/auth.js
++++ b/server/auth.js
+@@ -19,18 +19,18 @@ export function verifyPassword(password, stored) {
+ 
+ const sha = (s) => createHash('sha256').update(s).digest('hex');
+ 
+-export function createSession(db, userId) {
++export function createSession(db, userId, { ip = '', ua = '' } = {}) {
+   const token = randomBytes(32).toString('hex');
+   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());   // expired rows are never read again
+-  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
+-    .run(sha(token), userId, Date.now() + SESSION_MS);
++  db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at, ip, ua) VALUES (?,?,?,?,?,?)')
++    .run(sha(token), userId, Date.now() + SESSION_MS, Date.now(), String(ip).slice(0, 64), String(ua).slice(0, 200));
+   return token;
+ }
+ 
+ export function userFromToken(db, token) {
+   if (!token) return null;
+   const row = db.prepare(
+-    `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
++    `SELECT u.id, u.email, u.name, u.role, u.status, u.plan_id, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha(token), Date.now());
+   return row || null;
+ }
+diff --git a/server/db.js b/server/db.js
+index 1ba8020..c247b06 100644
+--- a/server/db.js
++++ b/server/db.js
+@@ -196,6 +196,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
+ CREATE INDEX IF NOT EXISTS idx_agent_runs_user ON agent_runs(user_id, id);
+ `;
+ 
++import { migrateAdmin } from './admin.js';
++
+ export function openDb(file) {
+   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+   const db = new DatabaseSync(file);
+@@ -220,6 +222,7 @@ export function openDb(file) {
+   if (!cgsCols.includes('target_audience')) {
+     db.exec("ALTER TABLE content_generation_settings ADD COLUMN target_audience TEXT NOT NULL DEFAULT ''");
+   }
++  migrateAdmin(db); // Super Admin tables and additive columns (role, status, plan, session metadata)
+   db.exec('CREATE INDEX IF NOT EXISTS idx_ai_checks_engine ON ai_checks(prompt_id, engine, checked_at)');
+   // Audits left "running" by a previous process can never finish.
+   db.prepare("UPDATE audits SET status='failed', error='Server restarted during crawl', finished_at=? WHERE status IN ('queued','running')")
+diff --git a/server/extras.js b/server/extras.js
+index 7fdf03a..6601d09 100644
+--- a/server/extras.js
++++ b/server/extras.js
+@@ -1,4 +1,5 @@
+ import { hashPassword, verifyPassword, destroySession, destroyOtherSessions, parseCookies, COOKIE, rateLimit } from './auth.js';
++import { getSetting } from './admin.js';
+ import { renderFallback } from './providers/render.js';
+ import { safeFetch, normalizeDomain } from './net.js';
+ import { enrichKeywords, classifyIntent, COUNTRIES } from './providers/keywords.js';
+@@ -165,10 +166,11 @@ export function registerExtras({ add, db, ownProject, HttpError, bad, opts }) {
+     const productsServices = String(body.productsServices || '').trim().slice(0, 1200);
+     const targetAudience = String(body.targetAudience || '').trim().slice(0, 200);
+     const targetLocation = String(body.targetLocation || '').trim().slice(0, 120);
+-    const mentionStyle = ['natural', 'moderate', 'promotional'].includes(body.mentionStyle) ? body.mentionStyle : 'natural';
+-    const objective = ['educate', 'compare', 'convert', 'thought_leadership'].includes(body.objective) ? body.objective : 'educate';
+-    const words = Math.max(300, Math.min(1500, Number(body.words) || 800));
+-    const tone = ['professional', 'friendly', 'authoritative', 'casual'].includes(body.tone) ? body.tone : 'professional';
++    const cd = getSetting(db, 'content_defaults'); // admin-set defaults for fields the user left empty
++    const mentionStyle = ['natural', 'moderate', 'promotional'].includes(body.mentionStyle) ? body.mentionStyle : cd.mentionStyle;
++    const objective = ['educate', 'compare', 'convert', 'thought_leadership'].includes(body.objective) ? body.objective : cd.objective;
++    const words = Math.max(300, Math.min(1500, Number(body.words) || cd.words));
++    const tone = ['professional', 'friendly', 'authoritative', 'casual'].includes(body.tone) ? body.tone : cd.tone;
+ 
+     let extracted = null;
+     if (project) {
+@@ -384,7 +386,7 @@ export function registerExtras({ add, db, ownProject, HttpError, bad, opts }) {
+ 
+   // ---------- AI search visibility (Claude, ChatGPT, Gemini) ----------
+   const engines = buildEngines(opts);
+-  const enabledEngines = () => ENGINE_IDS.filter((id) => engines[id].enabled());
++  const enabledEngines = () => ENGINE_IDS.filter((id) => engines[id].enabled() && getSetting(db, 'ai_engines')[id] !== false); // Super Admin can switch an engine off
+   const needEngine = () => { if (!enabledEngines().length) throw new HttpError(503, 'AI answer checks are not available yet.'); };
+   const latestFor = db.prepare('SELECT id, engine, model, answer, mentioned, cited_json, links_json, checked_at FROM ai_checks WHERE prompt_id = ? AND engine = ? ORDER BY checked_at DESC, id DESC LIMIT 1');
+   const shape = (c) => (c ? { id: c.id, engine: c.engine, answer: c.answer, mentioned: c.mentioned, checked_at: c.checked_at,
+diff --git a/server/google-signin.js b/server/google-signin.js
+index dd3ad29..7ced9db 100644
+--- a/server/google-signin.js
++++ b/server/google-signin.js
+@@ -44,7 +44,7 @@ export async function verifyGoogleIdToken(idToken, { clientId, fetchFn = globalT
+   return { sub: String(claims.sub), email: String(claims.email).trim().toLowerCase(), emailVerified: true, name: String(claims.name || '').slice(0, 80), picture: claims.picture || null };
+ }
+ 
+-export function registerGoogleSignin({ add, db, HttpError, createSession, rateLimit, isAdmin, opts = {} }) {
++export function registerGoogleSignin({ add, db, HttpError, createSession, rateLimit, isAdmin, opts = {}, admin = null }) {
+   const clientId = () => opts.googleSignin?.clientId ?? process.env.GOOGLE_CLIENT_ID ?? '';
+   const fetchFn = () => opts.googleSignin?.fetch || opts.googleFetch || globalThis.fetch;
+   const MSG = {
+@@ -55,7 +55,7 @@ export function registerGoogleSignin({ add, db, HttpError, createSession, rateLi
+     certs_unavailable: [502, 'Could not reach Google to verify your sign-in. Please try again shortly.'],
+   };
+ 
+-  add('POST', '/api/auth/google', { auth: false }, async ({ body, ip, res }) => {
++  add('POST', '/api/auth/google', { auth: false }, async ({ req, body, ip, res }) => {
+     if (!rateLimit(`gsignin:${ip}`, 20, 15 * 60_000)) throw new HttpError(429, 'Too many attempts, try again in a few minutes');
+     let g;
+     try { g = await verifyGoogleIdToken(body.credential, { clientId: clientId(), fetchFn: fetchFn(), now: opts.googleSignin?.now?.() }); }
+@@ -80,7 +80,11 @@ export function registerGoogleSignin({ add, db, HttpError, createSession, rateLi
+         u.created = true;
+       }
+     }
+-    res.setCookie(createSession(db, u.id));
++    const meta = { ip, ua: req?.headers?.['user-agent'] || '' };
++    if (u.status === 'suspended') admin?.logLogin({ userId: u.id, email: u.email, method: 'google', ok: false, reason: 'suspended', ...meta });
++    admin?.loginAllowed(u);
++    admin?.logLogin({ userId: u.id, email: u.email, method: 'google', ok: true, ...meta });
++    res.setCookie(createSession(db, u.id, meta));
+     return { user: { id: u.id, email: u.email, name: u.name, admin: isAdmin(u.email) }, created: !!u.created };
+   });
+ 
+diff --git a/server/routes.js b/server/routes.js
+index 70aecd2..414823c 100644
+--- a/server/routes.js
++++ b/server/routes.js
+@@ -20,6 +20,7 @@ import { engineStatus } from './ai-engines.js';
+ import { registerExtras } from './extras.js';
+ import { registerAgent } from './agent.js';
+ import { registerGithub } from './github.js';
++import { registerAdmin, getSetting } from './admin.js';
+ 
+ export class HttpError extends Error {
+   constructor(status, message) { super(message); this.status = status; }
+@@ -53,8 +54,14 @@ export function buildRoutes(db, opts = {}) {
+     return t;
+   };
+ 
++  // Super Admin layer: module/suspension/plan enforcement (used by server.js) and /api/admin/* routes.
++  const admin = registerAdmin({ add, db, HttpError, bad, isAdmin, rateLimit, EMAIL_RE });
++  routes.guard = admin.guard;
++  routes.record = admin.record;
++  const meta = (req, ip) => ({ ip, ua: req.headers['user-agent'] || '' });
++
+   // ---------- auth ----------
+-  add('POST', '/api/auth/signup', { auth: false }, ({ body, ip, res }) => {
++  add('POST', '/api/auth/signup', { auth: false }, ({ req, body, ip, res }) => {
+     if (!rateLimit(`signup:${ip}`, 10, 3600_000)) throw new HttpError(429, 'Too many sign-ups, try again later');
+     const email = String(body.email || '').trim().toLowerCase();
+     const password = String(body.password || '');
+@@ -64,18 +71,25 @@ export function buildRoutes(db, opts = {}) {
+     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'An account with this email already exists');
+     const { lastInsertRowid } = db.prepare('INSERT INTO users (email, name, pw_hash, created_at) VALUES (?,?,?,?)')
+       .run(email, name, hashPassword(password), Date.now());
+-    res.setCookie(createSession(db, Number(lastInsertRowid)));
++    admin.logLogin({ userId: Number(lastInsertRowid), email, method: 'signup', ok: true, ...meta(req, ip) });
++    res.setCookie(createSession(db, Number(lastInsertRowid), meta(req, ip)));
+     return { user: { id: Number(lastInsertRowid), email, name, admin: isAdmin(email) } };
+   });
+ 
+-  add('POST', '/api/auth/login', { auth: false }, ({ body, ip, res }) => {
++  add('POST', '/api/auth/login', { auth: false }, ({ req, body, ip, res }) => {
+     const email = String(body.email || '').trim().toLowerCase();
+     const key = `login:${ip}:${email}`;
+     if (!rateLimit(key, 8, 15 * 60_000)) throw new HttpError(429, 'Too many attempts, try again in a few minutes');
+     const u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+-    if (!u || !verifyPassword(String(body.password || ''), u.pw_hash)) throw new HttpError(401, 'Incorrect email or password');
++    if (!u || !verifyPassword(String(body.password || ''), u.pw_hash)) {
++      admin.logLogin({ userId: u?.id ?? null, email, ok: false, reason: 'wrong password', ...meta(req, ip) });
++      throw new HttpError(401, 'Incorrect email or password');
++    }
+     rateReset(key); // only wrong passwords count toward the limit
+-    res.setCookie(createSession(db, u.id));
++    if (u.status === 'suspended') admin.logLogin({ userId: u.id, email, ok: false, reason: 'suspended', ...meta(req, ip) });
++    admin.loginAllowed(u);
++    admin.logLogin({ userId: u.id, email, ok: true, ...meta(req, ip) });
++    res.setCookie(createSession(db, u.id, meta(req, ip)));
+     return { user: { id: u.id, email: u.email, name: u.name, admin: isAdmin(u.email) } };
+   });
+ 
+@@ -85,16 +99,16 @@ export function buildRoutes(db, opts = {}) {
+     return { ok: true };
+   });
+ 
+-  const gsi = registerGoogleSignin({ add, db, HttpError, createSession, rateLimit, isAdmin, opts });
++  const gsi = registerGoogleSignin({ add, db, HttpError, createSession, rateLimit, isAdmin, opts, admin });
+ 
+-  add('GET', '/api/me', { auth: false }, ({ user }) => ({ user: user ? { ...user, admin: isAdmin(user.email) } : null }));
++  add('GET', '/api/me', { auth: false }, ({ user }) => ({ user: user ? { id: user.id, email: user.email, name: user.name, admin: isAdmin(user.email), role: admin.roleOf(user) } : null }));
+ 
+   add('GET', '/api/status', { auth: false }, () => ({
+     dataProvider: dataForSeoEnabled() ? 'dataforseo' : 'free',
+     rankProvider: serpProvider(),
+     llm: opts.llm ? true : anyLlmEnabled(),
+     backlinks: dataForSeoEnabled(),
+-    engines: engineStatus(opts),
++    engines: Object.fromEntries(Object.entries(engineStatus(opts)).map(([k, v]) => [k, v && getSetting(db, 'ai_engines')[k] !== false])), // an engine the Super Admin switched off shows as unavailable
+     firecrawl: firecrawlEnabled(),
+     google: googleStatus(),
+     googleSignInClientId: gsi.clientId() || null, // public OAuth client id (never the secret)
+@@ -192,7 +206,7 @@ export function buildRoutes(db, opts = {}) {
+     const project = ownProject(user, params.id);
+     if (db.prepare("SELECT 1 FROM audits WHERE project_id = ? AND status IN ('queued','running')").get(project.id)) throw new HttpError(409, 'An audit is already running for this project');
+     if (!rateLimit(`audit:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly audit limit reached');
+-    const maxPages = Math.max(5, Math.min(100, Number(body.max_pages) || 50));
++    const maxPages = Math.max(5, Math.min(getSetting(db, 'audit_limits').maxPages, Number(body.max_pages) || 50)); // cap set by the Super Admin
+     const auditId = startAudit(project.id, maxPages);
+     runAudit(auditId, `https://${project.domain}/`, maxPages);
+     return { audit: { id: auditId, status: 'running' } };
+@@ -257,7 +271,8 @@ export function buildRoutes(db, opts = {}) {
+       .map((k) => String(k).trim().toLowerCase()).filter(Boolean);
+     if (!list.length) throw bad('Enter at least one keyword');
+     const count = db.prepare('SELECT COUNT(*) AS n FROM tracked_keywords WHERE project_id = ?').get(p.id).n;
+-    if (count + list.length > 100) throw bad('A project can track at most 100 keywords');
++    const maxTracked = getSetting(db, 'research_limits').maxTrackedKeywords; // set by the Super Admin (default 100)
++    if (count + list.length > maxTracked) throw bad(`A website can track at most ${maxTracked} keywords`);
+     const country = COUNTRIES.includes(body.country) ? body.country : p.country;
+     const stmt = db.prepare('INSERT OR IGNORE INTO tracked_keywords (project_id, keyword, country, created_at) VALUES (?,?,?,?)');
+     let added = 0;
+diff --git a/server/server.js b/server/server.js
+index b04a981..24a7a34 100644
+--- a/server/server.js
++++ b/server/server.js
+@@ -230,7 +230,12 @@ export function createServer({ db, routes } = {}) {
+         res.setCookie = (t) => cookies.push(sessionCookie(t, { secure: req.headers['x-forwarded-proto'] === 'https' }));
+         res.clearCookie = () => cookies.push(clearCookie);
+         const body = mutating && req.method !== 'DELETE' ? await readJson(req) : {};
+-        const result = await route.handler({ req, res, url, params, body, user, ip: req.socket.remoteAddress || '' });
++        // Super Admin policy: suspension, maintenance mode, module on/off and plan limits are enforced here, server-side.
++        const gctx = routes.guard ? routes.guard({ user, route, method: req.method, path: url.pathname, body }) : null;
++        let result;
++        try { result = await route.handler({ req, res, url, params, body, user, ip: req.socket.remoteAddress || '' }); }
++        catch (err) { routes.record?.(gctx, err instanceof HttpError ? err.status : 500, err.message); throw err; }
++        routes.record?.(gctx, 200);
+         if (res.headersSent || res.writableEnded) return; // the handler streamed its own response (e.g. /api/agent/run)
+         if (cookies.length) res.setHeader('set-cookie', cookies);
+         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(result ?? {}));

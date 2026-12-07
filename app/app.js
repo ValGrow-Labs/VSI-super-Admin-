@@ -17,7 +17,7 @@ const ago = (t) => {
   return `${Math.round(s / 86400)} d ago`;
 };
 const can = (p) => state.perms.includes('*') || state.perms.includes(p);
-const ROLE_LABEL = { super_admin: 'Super Admin', admin: 'Admin', support: 'Support', read_only: 'Read only', user: 'Customer' };
+const ROLE_LABEL = { super_admin: 'Super Admin', admin: 'Admin', support: 'Support Admin', read_only: 'Read-only Admin', user: 'Customer' };
 
 const ICONS = {
   overview: '<path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-4H4zM14 4v4h6V4z"/>',
@@ -38,6 +38,9 @@ const ICONS = {
   check: '<path d="m5 12 4.5 4.5L19 7"/>',
   alert: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17.5v.01"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  audits: '<path d="M9 11l2 2 4-4"/><rect x="4" y="4" width="16" height="16" rx="3"/>',
+  ai: '<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2 2 .8-2 .8L18 20l-.8-2-2-.8 2-.8z"/>',
+  research: '<circle cx="10" cy="10" r="6"/><path d="m21 21-6-6M8 10h4M10 8v4"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/>',
 };
 const ic = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -135,6 +138,7 @@ function renderLogin(msg = '') {
 const NAV = [
   ['Platform', [['', 'overview', 'Overview', 'overview.read'], ['health', 'health', 'System health', 'health.read']]],
   ['Customers', [['clients', 'clients', 'Clients', 'users.read'], ['sites', 'sites', 'Websites', 'projects.read'], ['roles', 'roles', 'Users & roles', 'users.read']]],
+  ['Monitor', [['audits', 'audits', 'SEO audits', 'projects.read'], ['ai', 'ai', 'AI visibility', 'projects.read'], ['research', 'research', 'Research & content', 'projects.read']]],
   ['Product', [['modules', 'modules', 'Module control', 'modules.read'], ['plans', 'plans', 'Plans & limits', 'plans.read'], ['content', 'content', 'Content defaults', 'settings.read'], ['integrations', 'integrations', 'Integrations', 'integrations.read']]],
   ['Operations', [['notifications', 'bell', 'Notifications', 'notifications.read'], ['settings', 'settings', 'Platform settings', 'settings.read'], ['audit', 'audit', 'Audit log', 'audit.read']]],
 ];
@@ -192,8 +196,8 @@ async function overviewPage(params) {
   const box = main.querySelector('[data-ov]');
   async function load() {
     try {
-      const d = await api('GET', `/overview?days=${days}`);
-      const t = d.totals;
+      const [d, h] = await Promise.all([api('GET', `/overview?days=${days}`), api('GET', '/health').catch(() => null)]);
+      const t = d.totals, pl = d.platform;
       // one bar per day across the range (days with no activity show as empty), last 90 days at most
       const byDay = new Map(d.daily.map((x) => [x.day, x]));
       const span = Math.min(days, 90);
@@ -201,20 +205,35 @@ async function overviewPage(params) {
       const max = Math.max(1, ...series.map((x) => x.requests));
       box.innerHTML = `
         <dl class="strip">
-          <div><dt>Clients</dt><dd>${num(t.users)}<small>+${num(t.newUsers)} new</small></dd></div>
-          <div><dt>Active (signed in)</dt><dd>${num(t.activeUsers)}</dd></div>
+          <div><dt>Registered users</dt><dd>${num(t.users)}<small>+${num(t.newUsers)} new</small></dd></div>
+          <div><dt>Active users</dt><dd>${num(t.activeUsers)}<small>signed in, ${days} d</small></dd></div>
+          <div><dt>Inactive users</dt><dd>${num(pl.inactiveUsers)}<small>no sign-in, 30 d</small></dd></div>
           <div><dt>Suspended</dt><dd>${num(t.suspendedUsers)}</dd></div>
-          <div><dt>Websites</dt><dd>${num(t.websites)}</dd></div>
-          <div><dt>On a plan</dt><dd>${num(t.usersOnPlans)}</dd></div>
-          <div><dt>Feature requests</dt><dd>${num(t.requests)}<small>${num(t.errors)} failed</small></dd></div>
-          <div><dt>Revenue</dt><dd class="muted-dd">Not enabled</dd></div>
+          <div><dt>Websites</dt><dd>${num(t.websites)}${pl.websitesDisabled ? `<small>${num(pl.websitesDisabled)} off</small>` : ''}</dd></div>
         </dl>
+        <dl class="strip">
+          <div><dt>SEO audits run</dt><dd>${num(pl.totalAudits)}</dd></div>
+          <div><dt>Keyword searches</dt><dd>${num(pl.keywordSearches)}</dd></div>
+          <div><dt>AI visibility checks</dt><dd>${num(pl.aiChecks)}</dd></div>
+          <div><dt>Feature requests</dt><dd>${num(pl.apiRequests)}<small>${num(pl.requestsToday)} today</small></dd></div>
+          <div><dt>Failed requests</dt><dd>${num(t.errors)}<small>last ${days} d</small></dd></div>
+          <div><dt>Revenue</dt><dd class="muted-dd">Billing not enabled</dd></div>
+        </dl>
+        ${h ? `<section class="panel"><div class="panel-h"><div><h2>System</h2><p>Live checks on the running VSI server.</p></div>${can('health.read') ? '<a href="#/health">Details</a>' : ''}</div><div class="panel-b tools">
+          <span class="tag ${h.server.ok ? 'ok' : 'bad'}">Server ${h.server.ok ? 'running' : 'down'}</span>
+          <span class="tag ${h.database.ok ? 'ok' : 'bad'}">Database ${h.database.ok ? `connected · ${h.database.pingMs} ms` : 'error'}</span>
+          <span class="tag ${h.jobs.auditsRunning ? 'info' : ''}">${num(h.jobs.auditsRunning)} audit${h.jobs.auditsRunning === 1 ? '' : 's'} running</span>
+          <span class="tag ${h.jobs.agentRunsRunning ? 'info' : ''}">${num(h.jobs.agentRunsRunning)} agent run${h.jobs.agentRunsRunning === 1 ? '' : 's'} active</span>
+          <span class="tag">Rank scheduler ${esc(h.jobs.rankScheduler)}</span>
+          <span class="tag ${h.errorsToday.length ? 'bad' : 'ok'}">${h.errorsToday.length ? `${h.errorsToday.length} feature${h.errorsToday.length === 1 ? '' : 's'} with errors today` : 'No errors today'}</span></div></section>` : ''}
         ${d.alerts.length ? `<section class="panel"><div class="panel-h"><h2>Alerts</h2></div><ul class="alerts">${d.alerts.map((a) => `<li><span class="tag ${a.level === 'bad' ? 'bad' : 'warn'}">${ic('alert')}${a.level === 'bad' ? 'Problem' : 'Check'}</span><span>${esc(a.text)}</span></li>`).join('')}</ul></section>` : ''}
         <div class="grid2">
           <section class="panel"><div class="panel-h"><div><h2>Requests per day</h2><p>Actions customers ran in VSI features (counted on the server).</p></div></div><div class="panel-b">
             ${d.daily.length ? `<div class="bars" role="img" aria-label="Requests per day, last ${span} days">${series.map((x) => `<span data-h="${Math.round((x.requests / max) * 100)}" title="${esc(x.day)}: ${x.requests} requests, ${x.errors} failed"></span>`).join('')}</div><div class="bars-x"><span>${esc(series[0].day)}</span><span>${esc(series.at(-1).day)}</span></div>` : '<div class="empty"><b>No activity yet</b>Usage appears here once customers use VSI features.</div>'}</div></section>
           <section class="panel"><div class="panel-h"><h2>Usage by feature</h2></div>${d.usage.length ? `<div class="tbl-wrap"><table><thead><tr><th>Feature</th><th class="num">Requests</th><th class="num">Failed</th></tr></thead><tbody>${d.usage.slice(0, 8).map((u) => `<tr><td>${esc(u.label)}</td><td class="num">${num(u.requests)}</td><td class="num">${u.errors ? `<span class="tag bad">${num(u.errors)}</span>` : '0'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>No usage recorded</b>Counts start once customers use a feature.</div>'}</section>
         </div>
+        <section class="panel"><div class="panel-h"><div><h2>Plan limits used today</h2><p>Clients closest to a daily limit on their plan. External providers (Google, AI services) have their own quotas, which VSI does not report.</p></div></div>
+          ${d.quotaToday.length ? `<div class="tbl-wrap"><table><thead><tr><th>Client</th><th>Plan</th><th>Feature</th><th class="num">Used</th><th class="num">Left</th></tr></thead><tbody>${d.quotaToday.map((q) => `<tr><td><a href="#/clients/${q.userId}">${esc(q.user)}</a></td><td>${esc(q.plan)}</td><td>${esc(q.label)}</td><td class="num">${num(q.used)} / ${num(q.limit)}</td><td class="num">${q.used >= q.limit ? '<span class="tag bad">Limit reached</span>' : num(q.limit - q.used)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>No limits in use</b>Limits appear here once plans with daily limits are assigned and clients use those features.</div>'}</section>
         <div class="grid2">
           <section class="panel"><div class="panel-h"><h2>Newest clients</h2><a href="#/clients">All clients</a></div><ul class="list">${d.recentUsers.map((u) => `<li><a href="#/clients/${u.id}">${esc(u.email)}</a><span class="sub">${ago(u.created_at)}</span></li>`).join('') || '<li class="sub">No clients yet</li>'}</ul></section>
           <section class="panel"><div class="panel-h"><h2>Recent admin activity</h2>${can('audit.read') ? '<a href="#/audit">Audit log</a>' : ''}</div><ul class="list">${d.recentActions.map((a) => `<li><span>${a.ok ? '' : '<span class="tag bad">Refused</span> '}<b>${esc(a.action)}</b> <span class="sub">${esc(a.admin_email)}</span></span><span class="sub">${ago(a.created_at)}</span></li>`).join('') || '<li class="sub">No admin changes yet</li>'}</ul></section>
@@ -277,6 +296,8 @@ async function clientPage(id) {
     const ov = new Map(d.overrides.map((o) => [o.module, !!o.enabled]));
     box.innerHTML = head(u.email, `${esc(u.name || 'No name')} · joined ${esc(dt(u.createdAt))}`,
       `${can('users.reset') && !self && u.password !== undefined ? '<button class="btn" data-a="reset">Reset access</button>' : ''}
+       ${can('projects.write') ? '<button class="btn" data-a="addsite">Add website</button>' : ''}
+       ${can('users.delete') && !self && !u.bootstrapAdmin ? '<button class="btn danger" data-a="delete">Delete client</button>' : ''}
        ${can('users.suspend') && !self ? (u.status === 'suspended' ? '<button class="btn pri" data-a="activate">Reactivate</button>' : '<button class="btn danger" data-a="suspend">Suspend</button>') : ''}`,
       '<a href="#/clients">Clients</a> / Client') + `
       <div class="grid2">
@@ -289,6 +310,8 @@ async function clientPage(id) {
         </dl></div></section>
         <section class="panel"><div class="panel-h"><div><h2>Websites</h2><p>${d.websites.length} owned</p></div></div>${d.websites.length ? `<ul class="list">${d.websites.map((w) => `<li><a href="#/sites/${w.id}">${esc(w.domain)}</a><span class="sub">${esc(w.name)} · ${esc(String(w.country).toUpperCase())}</span></li>`).join('')}</ul>` : '<div class="empty"><b>No websites</b>This client has not added a website yet.</div>'}</section>
       </div>
+      <dl class="strip"><div><dt>Audits run</dt><dd>${num(d.activity.audits)}</dd></div><div><dt>Saved keywords</dt><dd>${num(d.activity.savedKeywords)}</dd></div><div><dt>Tracked keywords</dt><dd>${num(d.activity.trackedKeywords)}</dd></div><div><dt>AI checks</dt><dd>${num(d.activity.aiChecks)}</dd></div><div><dt>Articles written</dt><dd>${num(d.activity.articles)}</dd></div></dl>
+      ${d.recentAudits.length ? `<section class="panel"><div class="panel-h"><h2>Recent audits</h2><a href="#/audits">All audits</a></div><ul class="list">${d.recentAudits.map((a) => `<li><a href="#/audits/${a.id}">${esc(a.domain)}</a><span class="sub">${a.score != null ? `Health ${a.score}` : esc(a.status)} · ${esc(ago(a.created_at))}</span></li>`).join('')}</ul></section>` : ''}
       <section class="panel"><div class="panel-h"><div><h2>Features for this client</h2><p>Override the global setting for this account only. “Default” follows Module control and the client's plan.</p></div></div>
         <div class="tbl-wrap"><table><thead><tr><th>Feature</th><th>Now</th><th>Override</th></tr></thead><tbody>${d.modules.map((m) => `<tr><td>${esc(m.label)}</td><td>${m.enabled ? '<span class="tag ok">On</span>' : '<span class="tag bad">Off</span>'}</td>
           <td>${can('modules.write') ? `<label class="sr" for="ov-${m.id}">Override for ${esc(m.label)}</label><select id="ov-${m.id}" data-mod="${m.id}"><option value="" ${!ov.has(m.id) ? 'selected' : ''}>Default</option><option value="1" ${ov.get(m.id) === true ? 'selected' : ''}>Always on</option><option value="0" ${ov.get(m.id) === false ? 'selected' : ''}>Off for this client</option></select>` : esc(ov.has(m.id) ? (ov.get(m.id) ? 'Always on' : 'Off') : 'Default')}</td></tr>`).join('')}</tbody></table></div></section>
@@ -303,6 +326,15 @@ async function clientPage(id) {
         <section class="panel"><div class="panel-h"><h2>Admin history</h2></div>${d.history.length ? `<ul class="list">${d.history.map((h) => `<li><span>${h.ok ? '' : '<span class="tag bad">Refused</span> '}<b>${esc(h.action)}</b><span class="sub"> ${esc(h.admin_email)}${h.reason ? ` · “${esc(h.reason)}”` : ''}</span></span><span class="sub">${esc(ago(h.created_at))}</span></li>`).join('')}</ul>` : '<div class="empty"><b>No admin changes</b>Changes made here are listed for this client.</div>'}</section>
       </div>`;
     const act = (sel, fn) => box.querySelector(sel)?.addEventListener('click', (e) => fn(e.currentTarget));
+    act('[data-a="addsite"]', async () => {
+      const v = await confirmDlg({ title: `Add a website for ${u.email}`, confirm: 'Add website', fields: '<div class="field"><label for="w-d">Website address</label><input id="w-d" name="domain" type="text" placeholder="example.com" autocomplete="off" spellcheck="false"></div><div class="field"><label for="w-n">Display name (optional)</label><input id="w-n" name="name" type="text"></div>' });
+      if (v) try { const r = await api('POST', '/projects', { userId: u.id, domain: v.domain, name: v.name }); toast('Website added'); location.hash = `#/sites/${r.project.id}`; } catch (e) { toast(e.message, true); }
+    });
+    act('[data-a="delete"]', async () => {
+      const v = await confirmDlg({ title: `Delete ${u.email}?`, body: `This permanently deletes the account and its ${d.websites.length} website${d.websites.length === 1 ? '' : 's'}, with every audit, ranking, competitor and connection. It cannot be undone. To keep the data and block access, suspend the client instead.`, confirm: 'Delete permanently', danger: true, reason: true, typed: u.email });
+      if (!v) return;
+      try { await api('DELETE', `/users/${u.id}?confirm=${encodeURIComponent(u.email)}&reason=${encodeURIComponent(v.reason)}`); toast('Client deleted'); location.hash = '#/clients'; } catch (e) { toast(e.message, true); }
+    });
     act('[data-a="suspend"]', async (b) => {
       const v = await confirmDlg({ title: `Suspend ${u.email}?`, body: 'They are signed out everywhere at once and cannot sign in until reactivated. Their data is kept.', confirm: 'Suspend client', danger: true, reason: true });
       if (v) try { await busy(b, () => api('POST', `/users/${u.id}/status`, { status: 'suspended', reason: v.reason })); toast('Client suspended'); load(); } catch (e) { toast(e.message, true); }
@@ -334,18 +366,29 @@ async function clientPage(id) {
 }
 
 function sitesPage() {
-  const main = shell('sites', head('Websites', 'Every website added to VSI, with its owner and latest audit health.') + '<section class="panel" data-list></section>');
+  const main = shell('sites', head('Websites', 'Every website added to VSI, with its owner and latest audit health.', can('projects.write') ? `<button class="btn pri" id="nw">${ic('plus')}Add website</button>` : '') + '<section class="panel" data-list></section>');
   listView(main, {
     endpoint: '/projects', key: 'projects', rowLink: (p) => `#/sites/${p.id}`,
     empty: ['No websites yet', 'Websites appear here when clients add them in VSI.'],
     columns: [
-      { t: 'Website', v: (p) => `<a href="#/sites/${p.id}">${esc(p.domain)}</a><span class="sub">${esc(p.name)}</span>` },
+      { t: 'Website', v: (p) => `<a href="#/sites/${p.id}">${esc(p.domain)}</a>${p.disabled ? ' <span class="tag bad">Switched off</span>' : ''}<span class="sub">${esc(p.name)}</span>` },
       { t: 'Owner', v: (p) => `<a href="#/clients/${p.user_id}">${esc(p.owner_email)}</a>` },
       { t: 'Health', num: true, v: (p) => (p.health == null ? '<span class="tag">Not audited</span>' : `<span class="tag ${p.health >= 80 ? 'ok' : p.health >= 50 ? 'warn' : 'bad'}">${p.health}</span>`) },
       { t: 'Tracked keywords', num: true, v: (p) => num(p.keywords) },
       { t: 'Country', v: (p) => esc(String(p.country).toUpperCase()) },
       { t: 'Added', v: (p) => esc(dt(p.created_at)) },
     ],
+  });
+  main.querySelector('#nw')?.addEventListener('click', async () => {
+    const v = await confirmDlg({ title: 'Add a website', body: 'Choose which client owns it.', confirm: 'Add website', fields: '<div class="field"><label for="w-e">Client email</label><input id="w-e" name="email" type="email" autocomplete="off"></div><div class="field"><label for="w-d">Website address</label><input id="w-d" name="domain" type="text" placeholder="example.com" autocomplete="off" spellcheck="false"></div><div class="field"><label for="w-n">Display name (optional)</label><input id="w-n" name="name" type="text"></div>' });
+    if (!v) return;
+    try {
+      const { users } = await api('GET', `/users?q=${encodeURIComponent(v.email)}&limit=5`);
+      const o = users.find((x) => x.email.toLowerCase() === v.email.trim().toLowerCase());
+      if (!o) throw new Error('No client has that email');
+      const r = await api('POST', '/projects', { userId: o.id, domain: v.domain, name: v.name });
+      toast('Website added'); location.hash = `#/sites/${r.project.id}`;
+    } catch (e) { toast(e.message, true); }
   });
 }
 async function sitePage(id) {
@@ -357,7 +400,7 @@ async function sitePage(id) {
     const p = d.project, i = d.integrations;
     const yes = (b) => (b ? '<span class="tag ok">Connected</span>' : '<span class="tag">Not connected</span>');
     box.innerHTML = head(p.domain, `Owned by <a href="#/clients/${p.user_id}">${esc(p.owner_email)}</a> · added ${esc(dt(p.created_at))}`,
-      `${can('projects.write') ? '<button class="btn" data-a="edit">Edit</button><button class="btn" data-a="move">Move to another client</button>' : ''}${can('projects.delete') ? '<button class="btn danger" data-a="del">Delete website</button>' : ''}`,
+      `${can('projects.write') ? `<button class="btn" data-a="edit">Edit</button><button class="btn" data-a="move">Move to another client</button><button class="btn ${p.disabled ? 'pri' : ''}" data-a="toggle">${p.disabled ? 'Switch on' : 'Switch off'}</button>` : ''}${can('projects.delete') ? '<button class="btn danger" data-a="del">Delete website</button>' : ''}`,
       '<a href="#/sites">Websites</a> / Website') + `
       <div class="grid2">
         <section class="panel"><div class="panel-h"><h2>Details</h2></div><div class="panel-b"><dl class="kv">
@@ -369,6 +412,13 @@ async function sitePage(id) {
           <dt>Search Console</dt><dd>${yes(i.searchConsole)}</dd><dt>Analytics</dt><dd>${yes(i.analytics)}</dd><dt>Business Profile</dt><dd>${yes(i.businessProfile)}</dd>
           <dt>GitHub</dt><dd>${yes(i.github)}</dd><dt>Bing</dt><dd>${yes(i.bing)}</dd><dt>IndexNow</dt><dd>${yes(i.indexnow)}</dd></dl></div></section>
       </div>
+      ${p.disabled ? `<div class="err-box" role="status"><b>This website is switched off.</b> The client cannot open it or use its tools.${p.disabled_reason ? ` Reason: ${esc(p.disabled_reason)}` : ''}</div>` : ''}
+      <section class="panel"><div class="panel-h"><div><h2>SEO data</h2><p>The latest results VSI holds for this website.</p></div></div><div class="panel-b">
+        ${d.seo.score != null || d.seo.keywords.length || d.seo.aiChecks ? `<dl class="kv"><dt>Health score</dt><dd>${d.seo.score != null ? `<span class="tag ${d.seo.score >= 80 ? 'ok' : d.seo.score >= 50 ? 'warn' : 'bad'}">${d.seo.score}</span> <span class="sub">${esc(ago(d.seo.finishedAt))}${d.seo.auditId ? ` · <a href="#/audits/${d.seo.auditId}">view audit</a>` : ''}</span>` : 'Not audited yet'}</dd>
+          ${d.seo.issueCounts ? `<dt>Issues found</dt><dd>${Object.entries(d.seo.issueCounts).map(([k, v]) => `${esc(k)}: ${num(typeof v === 'object' ? Object.values(v).reduce((a, b) => a + b, 0) : v)}`).join(' · ')}</dd>` : ''}
+          <dt>AI visibility</dt><dd>${d.seo.aiChecks ? `${num(d.seo.aiMentioned)} of ${num(d.seo.aiChecks)} checks mention this website` : 'No AI checks yet'}</dd>
+          <dt>Tracked keywords</dt><dd>${d.seo.keywords.length ? d.seo.keywords.map((k) => `${esc(k.keyword)} <span class="tag">${k.position != null ? `#${k.position}` : 'not checked'}</span>`).join('<br>') : 'None'}</dd></dl>` : '<div class="empty"><b>No SEO data yet</b>Results appear after the client runs an audit, tracks keywords or runs AI checks.</div>'}
+      </div></section>
       <section class="panel"><div class="panel-h"><div><h2>Features available on this website</h2><p>Follows the owner's account. Change it on the <a href="#/clients/${p.user_id}">client page</a> or in Module control.</p></div></div>
         <div class="panel-b tools">${d.modules.map((m) => `<span class="tag ${m.enabled ? 'ok' : 'bad'}">${esc(m.label)}</span>`).join('')}</div></section>
       <section class="panel"><div class="panel-h"><h2>Admin history</h2></div>${d.history.length ? `<ul class="list">${d.history.map((h) => `<li><span><b>${esc(h.action)}</b><span class="sub"> ${esc(h.admin_email)}${h.reason ? ` · “${esc(h.reason)}”` : ''}</span></span><span class="sub">${esc(ago(h.created_at))}</span></li>`).join('')}</ul>` : '<div class="empty"><b>No admin changes</b>Edits to this website are listed here.</div>'}</section>`;
@@ -387,6 +437,10 @@ async function sitePage(id) {
         await api('PATCH', `/projects/${p.id}`, { userId: target.id, reason: v.reason });
         toast(`Moved to ${target.email}`); load();
       } catch (e) { toast(e.message, true); }
+    });
+    act('[data-a="toggle"]', async () => {
+      const v = await confirmDlg({ title: p.disabled ? `Switch on ${p.domain}?` : `Switch off ${p.domain}?`, body: p.disabled ? 'The client can use this website again straight away.' : 'The client can no longer open this website or run any tool on it. Nothing is deleted, and other websites they own keep working.', confirm: p.disabled ? 'Switch on' : 'Switch off', danger: !p.disabled, reason: true });
+      if (v) try { await api('PATCH', `/projects/${p.id}`, { disabled: !p.disabled, reason: v.reason }); toast(p.disabled ? 'Website switched on' : 'Website switched off'); load(); } catch (e) { toast(e.message, true); }
     });
     act('[data-a="del"]', async () => {
       const v = await confirmDlg({ title: `Delete ${p.domain}?`, body: 'This permanently deletes the website and all its audits, rankings, competitors and connections. It cannot be undone.', confirm: 'Delete permanently', danger: true, reason: true, typed: p.domain });
@@ -637,6 +691,7 @@ function auditPage() {
   const fmt = (o) => (o == null ? '' : esc(JSON.stringify(o)));
   listView(main, {
     endpoint: '/audit-log', key: 'entries',
+    filters: '<label class="sr" for="af-r">Result</label><select id="af-r" data-filter="result"><option value="">All results</option><option value="ok">Succeeded</option><option value="refused">Refused</option></select><label class="sr" for="af-d">Period</label><select id="af-d" data-filter="days"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>',
     empty: ['No admin changes yet', 'Changes made in this console are recorded here.'],
     columns: [
       { t: 'When', v: (e) => `${esc(dt(e.created_at))}<span class="sub mono">${esc(e.ip)}</span>` },
@@ -676,8 +731,110 @@ async function healthPage() {
   state.timer = setInterval(() => { if (!document.hidden) load(); }, 30_000);
 }
 
+
+// ---------- SEO audits ----------
+async function auditsPage(auditId) {
+  if (auditId) return auditDetailPage(auditId);
+  const main = shell('audits', head('SEO audits', 'Every site audit run by clients, with its result. Audits themselves are run by clients in VSI; here you can review them and set how large they can be.') +
+    `<div data-st>${loadingHtml(2)}</div><section class="panel" data-list></section>${can('settings.read') ? `<section class="panel" data-set>${loadingHtml(2)}</section>` : ''}`);
+  const st = main.querySelector('[data-st]');
+  const list = listView(main, {
+    endpoint: '/audits', key: 'audits', rowLink: (a) => `#/audits/${a.id}`,
+    filters: '<label class="sr" for="as">Status</label><select id="as" data-filter="status"><option value="">All results</option><option value="done">Finished</option><option value="running">Running</option><option value="failed">Failed</option></select>',
+    empty: ['No audits yet', 'Audits appear here once a client runs one on a website.'],
+    columns: [
+      { t: 'Website', v: (a) => `<a href="#/audits/${a.id}">${esc(a.domain)}</a><span class="sub">${esc(a.owner_email)}</span>` },
+      { t: 'Result', v: (a) => (a.status === 'done' ? `<span class="tag ${a.score >= 80 ? 'ok' : a.score >= 50 ? 'warn' : 'bad'}">Health ${a.score}</span>` : a.status === 'failed' ? '<span class="tag bad">Failed</span>' : `<span class="tag info">${esc(a.status)}</span>`) },
+      { t: 'Pages', num: true, v: (a) => `${num(a.pages_crawled)} / ${num(a.max_pages)}` },
+      { t: 'Started', v: (a) => esc(dt(a.created_at)) },
+    ],
+  });
+  api('GET', '/audits?limit=1').then((d) => {
+    const x = d.stats;
+    st.innerHTML = `<dl class="strip"><div><dt>Audits run</dt><dd>${num(x.total)}</dd></div><div><dt>Finished</dt><dd>${num(x.done)}</dd></div><div><dt>Failed</dt><dd>${num(x.failed)}</dd></div><div><dt>Running now</dt><dd>${num(x.running)}</dd></div><div><dt>Average health</dt><dd>${x.avgScore ?? '—'}</dd></div></dl>`;
+  }).catch((e) => { st.innerHTML = errHtml(e); });
+  const set = main.querySelector('[data-set]');
+  if (set) {
+    try {
+      const { settings } = await api('GET', '/settings');
+      const w = can('settings.write');
+      set.innerHTML = `<div class="panel-h"><div><h2>Audit settings</h2><p>Applies to every audit started from now on, in VSI and in the agent.</p></div></div><form class="panel-b form" novalidate><div class="field"><label for="mp">Most pages one audit may check</label><input id="mp" name="maxPages" type="number" min="5" max="100" value="${settings.audit_limits.maxPages}" ${w ? '' : 'disabled'}><span class="hint">Between 5 and 100. Clients can choose fewer pages, never more.</span></div>${w ? '<div><button class="btn pri" type="submit">Save audit settings</button></div>' : ''}</form>`;
+      set.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const el = e.target.querySelector('#mp'), n = Number(el.value);
+        if (!(n >= 5 && n <= 100)) { el.setAttribute('aria-invalid', 'true'); el.focus(); return; }
+        el.removeAttribute('aria-invalid');
+        try { await busy(e.target.querySelector('[type=submit]'), () => api('PUT', '/settings/audit_limits', { value: { maxPages: n } })); toast('Audit settings saved'); } catch (err) { toast(err.message, true); }
+      });
+    } catch (e) { set.innerHTML = errHtml(e); }
+  }
+  return list;
+}
+async function auditDetailPage(id) {
+  const main = shell('audits', `<div data-a>${loadingHtml(5)}</div>`);
+  const box = main.querySelector('[data-a]');
+  try {
+    const d = await api('GET', `/audits/${id}`);
+    const a = d.audit;
+    box.innerHTML = head(`Audit of ${a.domain}`, `Run for ${esc(a.owner_email)} · ${esc(dt(a.created_at))}`, '', '<a href="#/audits">SEO audits</a> / Audit') + `
+      <dl class="strip"><div><dt>Result</dt><dd>${a.status === 'done' ? `<span class="tag ${a.score >= 80 ? 'ok' : a.score >= 50 ? 'warn' : 'bad'}">Health ${a.score}</span>` : esc(a.status)}</dd></div><div><dt>Pages checked</dt><dd>${num(a.pages_crawled)}<small>of ${num(a.max_pages)}</small></dd></div>
+      <div><dt>Errors</dt><dd>${num(d.counts?.error)}</dd></div><div><dt>Warnings</dt><dd>${num(d.counts?.warning)}</dd></div><div><dt>Notices</dt><dd>${num(d.counts?.notice)}</dd></div></dl>
+      ${a.error ? `<div class="err-box">${esc(a.error)}</div>` : ''}
+      <section class="panel"><div class="panel-h"><div><h2>Site-wide issues</h2><p>Problems with the whole website, not one page.</p></div></div>${d.siteIssues?.length ? `<ul class="list">${d.siteIssues.map((i) => `<li><span><span class="tag ${i.severity === 'error' ? 'bad' : i.severity === 'warning' ? 'warn' : 'info'}">${esc(i.severity)}</span> ${esc(i.message)}</span></li>`).join('')}</ul>` : '<div class="empty"><b>None found</b>No site-wide problems were recorded for this audit.</div>'}</section>`;
+  } catch (e) { box.innerHTML = errHtml(e); }
+}
+
+// ---------- AI visibility ----------
+async function aiPage() {
+  const main = shell('ai', head('AI visibility', 'The AI search engines VSI asks on behalf of clients. Switch an engine off to stop VSI using it; clients stop seeing it straight away.') + `<div data-ai>${loadingHtml(5)}</div>`);
+  const box = main.querySelector('[data-ai]');
+  async function load() {
+    let d;
+    try { d = await api('GET', '/ai'); } catch (e) { box.innerHTML = errHtml(e); return; }
+    const w = can('settings.write');
+    box.innerHTML = `<dl class="strip"><div><dt>Prompts being tracked</dt><dd>${num(d.totals.prompts)}</dd></div><div><dt>Websites with prompts</dt><dd>${num(d.totals.websites)}</dd></div><div><dt>Checks run</dt><dd>${num(d.totals.checks)}</dd></div></dl>
+      <section class="panel"><div class="panel-h"><div><h2>Engines</h2><p>${esc(d.note)}</p></div></div><div class="tbl-wrap"><table><thead><tr><th>Engine</th><th>Server key</th><th class="num">Checks (30 d)</th><th class="num">Mentioned</th><th class="num">Failed</th><th>Last check</th><th>Use it</th></tr></thead><tbody>${d.engines.map((e) => `<tr>
+        <td><b>${esc(e.label)}</b>${e.lastError ? `<span class="sub">Last error: ${esc(e.lastError)}</span>` : ''}</td>
+        <td>${e.configured ? '<span class="tag ok">Configured</span>' : '<span class="tag warn">Not configured</span>'}</td>
+        <td class="num">${num(e.checks30d)}</td><td class="num">${num(e.mentioned30d)}</td><td class="num">${e.errors30d ? `<span class="tag bad">${num(e.errors30d)}</span>` : '0'}</td><td>${esc(ago(e.lastCheckAt))}</td>
+        <td><label class="switch"><input type="checkbox" data-eng="${e.id}" data-label="${esc(e.label)}" ${e.enabled ? 'checked' : ''} ${w ? '' : 'disabled'}><i></i><span>${e.enabled ? 'On' : 'Off'}</span></label></td></tr>`).join('')}</tbody></table></div></section>
+      <section class="panel"><div class="panel-h"><div><h2>Limits per plan</h2><p>Daily limits on AI checks and prompt ideas are set per plan.</p></div>${can('plans.read') ? '<a href="#/plans">Plans &amp; limits</a>' : ''}</div>${d.limits.dailyByPlan.length ? `<div class="tbl-wrap"><table><thead><tr><th>Plan</th><th class="num">AI checks per day</th><th class="num">Prompt ideas per day</th></tr></thead><tbody>${d.limits.dailyByPlan.map((p) => `<tr><td>${esc(p.plan)}</td><td class="num">${p.ai_visibility ?? 'No limit'}</td><td class="num">${p.ai_prompts ?? 'No limit'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>No plans yet</b>Create a plan to set daily limits.</div>'}</section>`;
+    box.querySelectorAll('[data-eng]').forEach((cb) => cb.addEventListener('change', async () => {
+      const on = cb.checked; cb.checked = !on;
+      const v = on ? {} : await confirmDlg({ title: `Turn off ${cb.dataset.label}?`, body: 'VSI stops asking this engine. Clients no longer see it in AI visibility checks. Past results are kept.', confirm: 'Turn off', danger: true });
+      if (!v) return;
+      const value = Object.fromEntries([...box.querySelectorAll('[data-eng]')].map((x) => [x.dataset.eng, x === cb ? on : x.checked]));
+      try { await api('PUT', '/settings/ai_engines', { value }); toast(`${cb.dataset.label} turned ${on ? 'on' : 'off'}`); load(); } catch (e) { toast(e.message, true); }
+    }));
+  }
+  await load();
+}
+
+// ---------- research and content ----------
+async function researchPage() {
+  const main = shell('research', head('Research & content', 'How clients use keyword research, rank tracking, competitor tools and the content generator, and the limits on them.') + `<div data-r>${loadingHtml(5)}</div>`);
+  const box = main.querySelector('[data-r]');
+  try {
+    const d = await api('GET', '/research');
+    const w = can('settings.write');
+    box.innerHTML = `<dl class="strip"><div><dt>Saved keywords</dt><dd>${num(d.totals.savedKeywords)}</dd></div><div><dt>Tracked keywords</dt><dd>${num(d.totals.trackedKeywords)}</dd></div><div><dt>Competitors</dt><dd>${num(d.totals.competitors)}</dd></div><div><dt>Articles written</dt><dd>${num(d.totals.articles)}</dd></div></dl>
+      <div class="grid2"><section class="panel"><div class="panel-h"><div><h2>Use in the last 30 days</h2></div></div>${d.usage30d.length ? `<div class="tbl-wrap"><table><thead><tr><th>Tool</th><th class="num">Requests</th><th class="num">Clients</th><th class="num">Failed</th></tr></thead><tbody>${d.usage30d.map((u) => `<tr><td>${esc(u.label)}</td><td class="num">${num(u.requests)}</td><td class="num">${num(u.users)}</td><td class="num">${u.errors ? `<span class="tag bad">${num(u.errors)}</span>` : '0'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>No use yet</b>Counts appear when clients use these tools.</div>'}</section>
+      <section class="panel"><div class="panel-h"><h2>Heaviest users</h2></div>${d.topUsers.length ? `<ul class="list">${d.topUsers.map((u) => `<li><a href="#/clients/${u.id}">${esc(u.email)}</a><span class="sub">${num(u.requests)} request${u.requests === 1 ? '' : 's'}</span></li>`).join('')}</ul>` : '<div class="empty"><b>Nobody yet</b>The most active clients are listed here.</div>'}</section></div>
+      <section class="panel"><div class="panel-h"><div><h2>Keyword tracking limit</h2><p>Most keywords one website may track for rank checks. Daily request limits for each tool are set per plan.</p></div>${can('plans.read') ? '<a href="#/plans">Plans &amp; limits</a>' : ''}</div>
+        <form class="panel-b form" novalidate><div class="field"><label for="mk">Tracked keywords per website</label><input id="mk" name="n" type="number" min="1" max="1000" value="${d.limits.maxTrackedKeywords}" ${w ? '' : 'disabled'}><span class="hint">Between 1 and 1000. Websites already over the limit keep their keywords but cannot add more.</span></div>${w ? '<div><button class="btn pri" type="submit">Save limit</button></div>' : ''}</form></section>
+      <section class="panel"><div class="panel-h"><div><h2>Content generator</h2><p>Default tone, length and brand-mention style are set under Content defaults.</p></div>${can('settings.read') ? '<a href="#/content">Content defaults</a>' : ''}</div></section>`;
+    box.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const el = e.target.querySelector('#mk'), n = Number(el.value);
+      if (!(n >= 1 && n <= 1000)) { el.setAttribute('aria-invalid', 'true'); el.focus(); return; }
+      el.removeAttribute('aria-invalid');
+      try { await busy(e.target.querySelector('[type=submit]'), () => api('PUT', '/settings/research_limits', { value: { maxTrackedKeywords: n } })); toast('Limit saved'); } catch (err) { toast(err.message, true); }
+    });
+  } catch (e) { box.innerHTML = errHtml(e); }
+}
+
 // ---------- router ----------
-const PAGES = { '': [overviewPage, 'overview.read'], clients: [clientsPage, 'users.read'], sites: [sitesPage, 'projects.read'], roles: [rolesPage, 'users.read'], modules: [modulesPage, 'modules.read'], plans: [plansPage, 'plans.read'], settings: [settingsPage, 'settings.read'], content: [contentPage, 'settings.read'], integrations: [integrationsPage, 'integrations.read'], notifications: [notificationsPage, 'notifications.read'], audit: [auditPage, 'audit.read'], health: [healthPage, 'health.read'] };
+const PAGES = { '': [overviewPage, 'overview.read'], clients: [clientsPage, 'users.read'], sites: [sitesPage, 'projects.read'], roles: [rolesPage, 'users.read'], modules: [modulesPage, 'modules.read'], plans: [plansPage, 'plans.read'], settings: [settingsPage, 'settings.read'], content: [contentPage, 'settings.read'], integrations: [integrationsPage, 'integrations.read'], notifications: [notificationsPage, 'notifications.read'], audit: [auditPage, 'audit.read'], audits: [() => auditsPage(null), 'projects.read'], ai: [aiPage, 'projects.read'], research: [researchPage, 'projects.read'], health: [healthPage, 'health.read'] };
 async function route() {
   clearInterval(state.timer);
   if (dlg.open) dlg.close();
@@ -688,6 +845,7 @@ async function route() {
   try {
     if (seg === 'clients' && id) return await clientPage(Number(id));
     if (seg === 'sites' && id) return await sitePage(Number(id));
+    if (seg === 'audits' && id) return await auditsPage(Number(id));
     const p = PAGES[seg] || PAGES[''];
     if (!can(p[1])) { shell(seg, head('Not available', 'Your role does not include this section.')); return; }
     await p[0](params);
