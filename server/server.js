@@ -6,7 +6,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APP_DIR = join(ROOT, 'app');
@@ -38,12 +38,12 @@ export function createAdminServer({ vsiUrl = process.env.VSI_URL || 'http://loca
     a.push(now); return false;
   };
 
-  async function vsi(path, { method = 'GET', body, cookie } = {}) {
+  async function vsi(path, { method = 'GET', body, cookie, reqId } = {}) {
     let r;
     try {
       r = await fetchFn(base + path, {
         method,
-        headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), accept: 'application/json' },
+        headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), accept: 'application/json', ...(reqId ? { 'x-request-id': reqId } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         redirect: 'manual',
         signal: AbortSignal.timeout(30_000),
@@ -113,14 +113,15 @@ export function createAdminServer({ vsiUrl = process.env.VSI_URL || 'http://loca
     const s = sessionOf(req);
     if (!s) throw new HttpError(401, 'Please sign in');
     const sub = url.pathname.slice('/api/'.length);
-    if (!/^[a-z0-9\-/]+$/i.test(sub) || sub.includes('..')) throw new HttpError(400, 'Bad request');
-    const r = await vsi(`/api/admin/${sub}${url.search}`, { method, body, cookie: s.vsiCookie });
+    if (!/^[a-z0-9_\-/]+$/i.test(sub) || sub.includes('..') || sub.includes('//')) throw new HttpError(400, 'Bad request');
+    const r = await vsi(`/api/admin/${sub}${url.search}`, { method, body, cookie: s.vsiCookie, reqId: res.getHeader('x-request-id') });
     if (r.status === 401) { sessions.delete(s.sid); res.setHeader('set-cookie', cookieFor(req, '', 0)); }
     return { status: r.status, data: r.data };
   }
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    res.setHeader('x-request-id', randomUUID()); // same id is sent to VSI and lands in its audit log
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('x-frame-options', 'DENY');
     res.setHeader('referrer-policy', 'no-referrer');

@@ -187,7 +187,7 @@ export function registerAdminOps({ add, adminRoute, db, HttpError, bad, hooks, M
     const out = it.switch.module
       ? hooks.publishChange('modules', (d) => { d.off = enabled ? d.off.filter((m) => m !== it.switch.module) : [...new Set([...d.off, it.switch.module])]; }, user, note)
       : hooks.publishChange('settings', (d) => { d.ai_engines = { ...d.ai_engines, [it.switch.engine]: enabled }; }, user, note);
-    return { enabled, version: out.version, impact: out.impact };
+    return { enabled, kind: it.switch.module ? 'modules' : 'settings', version: out.version, impact: out.impact };
   }, { action: 'integration.switch' });
 
   adminRoute('GET', '/api/admin/integrations', 'integrations.read', ({ role }) => {
