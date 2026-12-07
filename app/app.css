@@ -18,8 +18,9 @@ svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none;
 .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); grid-template-rows: 60px minmax(0, 1fr); min-height: 100vh; }
 .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; padding: 0 20px; background: var(--bg); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); min-width: 0; }
-.brand img { width: 30px; height: 30px; }
-.brand b { font-family: var(--font); font-size: 16px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+.brand img { height: 28px; width: auto; display: block; }
+.wm { font-family: var(--font); font-weight: 600; font-size: 15.5px; line-height: 1.05; color: var(--ink); white-space: nowrap; }
+.wm small { display: block; font-family: var(--body); font-size: 12px; font-weight: 400; color: var(--muted); }
 .brand .tag { margin-left: 2px; }
 .top .grow { flex: 1; }
 .who { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -173,7 +174,9 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 
 /* ---------- login ---------- */
 .login { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
 .login .art { background: var(--night); color: #d9d4c8; padding: 48px; display: flex; flex-direction: column; justify-content: space-between; }
-.login .art .brand b { color: #fff; }
+.login .art .wm { color: #fff; }
+.login .art .wm small { color: #bdb7aa; }
+.login .art .brand img { height: 34px; }
 .login .art h1 { color: #fff; font-size: clamp(28px, 3.2vw, 40px); line-height: 1.1; margin: 0 0 12px; max-width: 14ch; }
 .login .art p { max-width: 40ch; margin: 0; color: #bdb7aa; }
 .login .art ul { margin: 22px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; color: #d9d4c8; }

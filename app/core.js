@@ -127,7 +127,7 @@ const roleTag = (r) => `<span class="tag ${r === 'super_admin' ? 'gold' : r === 
 function renderLogin(msg = '') {
   clearInterval(state.timer);
   root.innerHTML = `<main class="login">
-    <section class="art"><a class="brand" href="#/"><img src="brand/logo.png" alt=""><b>ValGrow</b></a>
+    <section class="art"><a class="brand" href="#/" aria-label="ValGrow Search Intelligence"><img src="brand/logo.png" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span></a>
       <div><h1>Super Admin Control Center</h1><p>Manage accounts, websites, features, plans and platform settings for ValGrow Search Intelligence.</p>
       <ul><li>${ic('check')}Changes apply to the live app straight away</li><li>${ic('check')}Every sensitive change is recorded in the audit log</li><li>${ic('check')}Access is checked on the server for every action</li></ul></div>
       <p class="note">Admins only. Sign-in uses your VSI account.</p></section>
@@ -187,7 +187,7 @@ function buildFrame() {
   const min = navStore.get();
   root.innerHTML = `<div class="shell${min ? ' min' : ''}" data-user="${esc(state.me.email)}">
     <header class="top"><button class="btn sm menu-btn" id="menu" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="side">${ic('menu')}</button>
-      <a class="brand" href="#/"><img src="brand/logo.png" alt=""><b>ValGrow</b><span class="tag gold">Super Admin</span></a>
+      <a class="brand" href="#/" aria-label="ValGrow Search Intelligence, Super Admin"><img src="brand/logo.png" alt=""><span class="wm">ValGrow Search<small>Intelligence</small></span><span class="tag gold">Super Admin</span></a>
       <div class="gsearch" role="search"><label class="search">${ic('search')}<span class="sr">Search clients, users and websites</span><input type="search" id="gq" placeholder="Search clients, users, websites" autocomplete="off" aria-controls="gres" aria-expanded="false"></label><div class="gres" id="gres" role="listbox" hidden></div></div>
       <span class="grow"></span>
       <div class="who"><span>${esc(state.me.email)}</span>${roleTag(state.me.role)}<button class="btn sm" id="out" type="button" aria-label="Sign out" title="Sign out">${ic('out')}<span>Sign out</span></button></div></header>
