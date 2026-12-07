@@ -71,6 +71,9 @@ If VSI has moved on since `BASE_COMMIT` and the patch no longer applies:
 
 ```sh
 npm test            # gateway end-to-end against real VSI code, incl. the critical scenario (test/critical.test.js)
+                    # and menu/scroll/navigation checks (test/routes.test.js). Its browser tests need Playwright:
+                    #   PLAYWRIGHT_DIR=<folder with node_modules/playwright-core>  (browser: PW_CHANNEL, default msedge)
+                    # Without it they are skipped and the rest still run.
 npm run layer:test  # VSI's full test suite inside the sandbox, incl. the admin layer's tests
 npm run check       # syntax check of every file (plain Node ESM: no TypeScript or build step exists)
 ```

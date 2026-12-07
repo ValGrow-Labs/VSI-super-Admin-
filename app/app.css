@@ -357,3 +357,4 @@ dialog .acts { display: flex; justify-content: flex-end; gap: 10px; margin-top: 
 @media (prefers-reduced-motion: reduce) { .gres { animation: none; } }
 .int-h .sub, .int-kv dd .sub, .pl-main .sub { display: block; }
 .panel-h > span.tools { flex: 0 0 auto; }
+.form-row { align-items: start; }

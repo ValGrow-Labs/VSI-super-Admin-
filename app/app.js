@@ -285,12 +285,11 @@ async function notificationsPage() {
 }
 
 async function auditPage() {
-  const meta = await api('GET', '/audit-log?limit=1').catch(() => ({ admins: [] }));
   const main = shell('audit', head('Audit log', 'Every admin change and refused attempt, with who, what, before and after. Entries cannot be edited or deleted.') + '<section class="panel" data-list></section>');
   const fmt = (o) => (o == null ? '' : esc(JSON.stringify(o)));
   listView(main, {
     endpoint: '/audit-log', key: 'entries',
-    filters: `<label class="sr" for="af-a">Admin</label><select id="af-a" data-filter="admin"><option value="">All admins</option>${(meta.admins || []).map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select>` + '<label class="sr" for="af-r">Result</label><select id="af-r" data-filter="result"><option value="">All results</option><option value="ok">Succeeded</option><option value="refused">Refused</option></select><label class="sr" for="af-d">Period</label><select id="af-d" data-filter="days"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>',
+    filters: '<label class="sr" for="af-a">Admin</label><select id="af-a" data-filter="admin"><option value="">All admins</option></select>' + '<label class="sr" for="af-r">Result</label><select id="af-r" data-filter="result"><option value="">All results</option><option value="ok">Succeeded</option><option value="refused">Refused</option></select><label class="sr" for="af-d">Period</label><select id="af-d" data-filter="days"><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>',
     empty: ['No admin changes yet', 'Changes made in this console are recorded here.'],
     columns: [
       { t: 'When', v: (e) => `${esc(dt(e.created_at))}<span class="sub mono">${esc(e.ip)}</span>` },
@@ -302,6 +301,10 @@ async function auditPage() {
       { t: 'Request', v: (e) => (e.request_id ? `<span class="mono" title="${esc(e.request_id)}">${esc(e.request_id.slice(0, 8))}</span>` : '—') },
     ],
   });
+  api('GET', '/audit-log?limit=1').then((meta) => {
+    const sel = main.querySelector('#af-a');
+    if (sel) sel.insertAdjacentHTML('beforeend', (meta.admins || []).map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join(''));
+  }).catch(() => {});
 }
 
 // ---------- SEO audits ----------
@@ -376,7 +379,9 @@ const PAGES = {
   jobs: [V3.jobsPage, 'jobs.read'], ai: [aiPage, 'projects.read'], research: [researchPage, 'projects.read'],
   notifications: [notificationsPage, 'notifications.read'], content: [contentPage, 'settings.read'], settings: [V3.settingsPage, 'settings.read'], audit: [auditPage, 'audit.read'],
 };
+let navId = 0; // each navigation gets a number; a page that finishes after a newer click must not take over
 async function route() {
+  const my = ++navId;
   clearInterval(state.timer);
   if (dlg.open) dlg.close();
   if (!state.me) return renderLogin();
@@ -389,11 +394,12 @@ async function route() {
     if (seg === 'sites' && id) return await sitePage(Number(id));
     if (seg === 'audits' && id) return await auditDetailPage(Number(id));
     if (seg === 'audits') { location.hash = '#/jobs'; return; }
-    const p = PAGES[seg] || PAGES[''];
+    const p = PAGES[seg];
+    if (!p) { shell('', head('Page not found', 'That address does not match any page in the console. Choose a section from the menu.', '<a class="btn pri" href="#/">Go to the dashboard</a>')); return; }
     if (!can(p[1])) { shell(seg, head('Not available', 'Your role does not include this section.')); return; }
     await p[0](params);
-  } catch (e) { if (state.me) toast(e.message, true); }
-  document.getElementById('main')?.focus({ preventScroll: true });
+  } catch (e) { if (state.me && my === navId) toast(e.message, true); }
+  if (my === navId) document.getElementById('main')?.focus({ preventScroll: true });
 }
 setRouter(route);
 window.addEventListener('hashchange', route);

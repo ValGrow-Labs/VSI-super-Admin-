@@ -139,7 +139,7 @@ export function createAdminServer({ vsiUrl = process.env.VSI_URL || 'http://loca
       if (!file.startsWith(APP_DIR)) throw new HttpError(404, 'Not found');
       let buf;
       try { buf = await readFile(file); } catch { buf = await readFile(join(APP_DIR, 'index.html')); rel = 'index.html'; }
-      res.writeHead(200, { 'content-type': TYPES[extname(rel)] || 'application/octet-stream', 'cache-control': rel === 'index.html' ? 'no-store' : 'public, max-age=300' }).end(req.method === 'HEAD' ? undefined : buf);
+      res.writeHead(200, { 'content-type': TYPES[extname(rel)] || 'application/octet-stream', 'cache-control': /\.(html|js|css)$/.test(rel) ? 'no-cache' : 'public, max-age=300' }).end(req.method === 'HEAD' ? undefined : buf);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) console.error(e);

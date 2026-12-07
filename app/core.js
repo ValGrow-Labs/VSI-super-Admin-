@@ -164,28 +164,67 @@ const NAV = [
   ['Operations', [['notifications', 'bell', 'Notifications', 'notifications.read'], ['content', 'content', 'Content defaults', 'settings.read'], ['settings', 'settings', 'Settings', 'settings.read'], ['audit', 'audit', 'Audit log', 'audit.read']]],
 ];
 const navStore = { get: () => { try { return localStorage.getItem('sa_nav') === 'min'; } catch { return false; } }, set: (v) => { try { localStorage.setItem('sa_nav', v ? 'min' : ''); } catch { /* storage blocked */ } } };
-function shell(active, html) {
+// The highlighted menu item always comes from the address, in one place, so a page can never highlight another page's item.
+// Detail pages highlight their list (clients/1 -> Clients); audits/12 belongs to Jobs & activity.
+const ACTIVE_ALIAS = { audits: 'jobs' };
+export function activeKey() {
+  const seg = location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0];
+  return ACTIVE_ALIAS[seg] ?? seg;
+}
+const sideLinks = () => [...document.querySelectorAll('#side a[data-nav]')];
+// Keep the highlighted item inside the sidebar's own scroll area without moving anything else.
+function revealActive(side, cur) {
+  if (!cur) return;
+  const a = cur.getBoundingClientRect(), b = side.getBoundingClientRect();
+  if (a.top < b.top) side.scrollTop -= b.top - a.top + 8;
+  else if (a.bottom > b.bottom) side.scrollTop += a.bottom - b.bottom + 8;
+}
+function buildFrame() {
   const nav = NAV.map(([t, items]) => {
     const vis = items.filter((it) => can(it[3]));
-    return vis.length ? `<h2>${t}</h2>${vis.map(([h, i, l]) => `<a href="#/${h}" ${active === h ? 'aria-current="page"' : ''} title="${esc(l)}">${ic(i)}<span>${l}</span></a>`).join('')}` : '';
+    return vis.length ? `<h2>${t}</h2>${vis.map(([h, i, l]) => `<a href="#/${h}" data-nav="${h}" title="${esc(l)}">${ic(i)}<span>${l}</span></a>`).join('')}` : '';
   }).join('');
   const min = navStore.get();
-  root.innerHTML = `<div class="shell${min ? ' min' : ''}">
+  root.innerHTML = `<div class="shell${min ? ' min' : ''}" data-user="${esc(state.me.email)}">
     <header class="top"><button class="btn sm menu-btn" id="menu" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="side">${ic('menu')}</button>
       <a class="brand" href="#/"><img src="brand/logo.png" alt=""><b>ValGrow</b><span class="tag gold">Super Admin</span></a>
       <div class="gsearch" role="search"><label class="search">${ic('search')}<span class="sr">Search clients, users and websites</span><input type="search" id="gq" placeholder="Search clients, users, websites" autocomplete="off" aria-controls="gres" aria-expanded="false"></label><div class="gres" id="gres" role="listbox" hidden></div></div>
       <span class="grow"></span>
       <div class="who"><span>${esc(state.me.email)}</span>${roleTag(state.me.role)}<button class="btn sm" id="out" type="button" aria-label="Sign out" title="Sign out">${ic('out')}<span>Sign out</span></button></div></header>
     <nav class="side" id="side" aria-label="Admin sections">${nav}<button class="side-min" id="side-min" type="button" aria-pressed="${min}" title="${min ? 'Expand the menu' : 'Collapse the menu'}">${ic('collapse')}<span>${min ? 'Expand' : 'Collapse menu'}</span></button></nav>
-    <main class="main" id="main" tabindex="-1">${html}</main></div>`;
+    <main class="main" id="main" tabindex="-1"></main></div>`;
   document.getElementById('out').addEventListener('click', async () => { await api('DELETE', '/session').catch(() => {}); state.me = null; renderLogin(); });
   const side = document.getElementById('side'), menu = document.getElementById('menu');
   menu.addEventListener('click', () => { const o = side.classList.toggle('open'); menu.setAttribute('aria-expanded', String(o)); });
-  side.addEventListener('click', (e) => { if (e.target.closest('a')) side.classList.remove('open'); });
+  side.addEventListener('click', (e) => { if (e.target.closest('a')) { side.classList.remove('open'); menu.setAttribute('aria-expanded', 'false'); } });
   document.getElementById('side-min').addEventListener('click', () => { navStore.set(!navStore.get()); root.querySelector('.shell').classList.toggle('min'); const b = document.getElementById('side-min'); const m = navStore.get(); b.setAttribute('aria-pressed', String(m)); b.title = m ? 'Expand the menu' : 'Collapse the menu'; b.querySelector('span').textContent = m ? 'Expand' : 'Collapse menu'; });
   bindSearch();
-  return document.getElementById('main');
 }
+// The page frame (top bar, sidebar) is built once per sign-in. Later calls only swap the content and move the
+// highlight, so the sidebar keeps its scroll position and the search box keeps its text.
+function shell(_active, html) {
+  const frame = root.querySelector('.shell');
+  if (!frame || !document.getElementById('main') || frame.dataset.user !== state.me.email) buildFrame();
+  const active = activeKey();
+  const side = document.getElementById('side'), main = document.getElementById('main');
+  // Every page gets its own fresh container. A page that finishes loading after the user has moved on writes into
+  // its old (now detached) container, so it can never appear inside the page the user is looking at.
+  const pg = document.createElement('div');
+  pg.className = 'pg';
+  pg.innerHTML = html;
+  main.replaceChildren(pg);
+  let cur = null;
+  for (const a of sideLinks()) {
+    const on = a.dataset.nav === active;
+    if (on) { a.setAttribute('aria-current', 'page'); cur = a; } else a.removeAttribute('aria-current');
+  }
+  revealActive(side, cur);
+  window.scrollTo(0, 0); main.scrollTop = 0; // a new page always starts at the top
+  const label = cur?.getAttribute('title');
+  document.title = `${label ? `${label} | ` : ''}Super Admin | ValGrow Search Intelligence`;
+  return pg;
+}
+let searchDocBound = false;
 function bindSearch() {
   const q = document.getElementById('gq'), box = document.getElementById('gres');
   let t, seq = 0;
@@ -216,8 +255,10 @@ function bindSearch() {
     if (e.key === 'Escape') { close(); q.focus(); }
   });
   box.addEventListener('click', () => { q.value = ''; close(); });
-  document.addEventListener('click', (e) => { if (!e.target.closest('.gsearch')) close(); });
-  document.addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.closest('input, textarea, select')) { e.preventDefault(); q.focus(); } });
+  if (searchDocBound) return;
+  searchDocBound = true;
+  document.addEventListener('click', (e) => { if (!e.target.closest('.gsearch')) document.getElementById('gres')?.setAttribute('hidden', ''); });
+  document.addEventListener('keydown', (e) => { if (e.key === '/' && !e.target.closest('input, textarea, select')) { e.preventDefault(); document.getElementById('gq')?.focus(); } });
 }
 const head = (title, sub = '', tools = '', crumb = '') => `${crumb ? `<div class="crumb">${crumb}</div>` : ''}<div class="page-h"><div><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${tools ? `<div class="tools">${tools}</div>` : ''}</div>`;
 
