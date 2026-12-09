@@ -61,8 +61,10 @@ export const INTEGRATIONS = [
   { id: 'github', label: 'GitHub', kind: 'Per-website token', keys: [], switch: { module: 'github_fix' }, test: null },
   { id: 'bing', label: 'Bing Webmaster Tools', kind: 'Per-user API key', keys: [], switch: { module: 'bing' }, test: null },
   { id: 'indexnow', label: 'IndexNow', kind: 'Per-website key', keys: [], switch: { module: 'indexnow' }, test: null },
+  { id: 'wordpress', label: 'WordPress', kind: 'Per-website Application Password', keys: [], switch: { module: 'wordpress' }, test: null },
+  { id: 'shopify', label: 'Shopify', kind: 'Per-website Dev Dashboard app', keys: [], switch: { module: 'shopify' }, test: null },
 ];
-const MODULE_OF = { gsc: ['gsc'], ga4: ['ga4'], gbp: ['gbp'], pagespeed: ['pagespeed'], crux: ['crux'], anthropic: ['ai_visibility', 'ai_prompts', 'content'], openai: ['ai_visibility'], gemini: ['ai_visibility', 'content'], serpapi: ['rank'], dataforseo: ['keywords', 'backlinks'], github: ['github_fix'], bing: ['bing'], indexnow: ['indexnow'] };
+const MODULE_OF = { gsc: ['gsc'], ga4: ['ga4'], gbp: ['gbp'], pagespeed: ['pagespeed'], crux: ['crux'], anthropic: ['ai_visibility', 'ai_prompts', 'content'], openai: ['ai_visibility'], gemini: ['ai_visibility', 'content'], serpapi: ['rank'], dataforseo: ['keywords', 'backlinks'], github: ['github_fix'], bing: ['bing'], indexnow: ['indexnow'], wordpress: ['wordpress'], shopify: ['shopify'] };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const keySet = (spec) => spec.split('|').some((k) => !!process.env[k]);
@@ -202,6 +204,8 @@ export function registerAdminOps({ add, adminRoute, db, HttpError, bad, hooks, M
       github: { linkedWebsites: cnt('SELECT COUNT(*) n FROM github_links') },
       bing: { connectedAccounts: cnt('SELECT COUNT(*) n FROM bing_keys') },
       indexnow: { linkedWebsites: cnt('SELECT COUNT(*) n FROM indexnow_keys') },
+      wordpress: { linkedWebsites: cnt('SELECT COUNT(*) n FROM wordpress_links') },
+      shopify: { linkedWebsites: cnt('SELECT COUNT(*) n FROM shopify_links') },
     };
     const tests = new Map(db.prepare('SELECT * FROM integration_tests').all().map((t) => [t.integration, t]));
     return {
@@ -357,6 +361,8 @@ export function registerAdminOps({ add, adminRoute, db, HttpError, bad, hooks, M
     gbp: 'Reads the customer’s Google Business Profile: details, hours, reviews and insights.',
     bing: 'Imports clicks, impressions and queries from Bing Webmaster Tools with the customer’s own key.',
     indexnow: 'Notifies Bing and other engines when a page changes.',
+    wordpress: 'Lets a customer fix SEO titles, meta descriptions and image alt text on their WordPress site, after approving each change, with undo.',
+    shopify: 'Lets a customer fix SEO titles, meta descriptions and image alt text on their Shopify products and collections, after approving each change, with undo.',
     github_fix: 'Connects a GitHub repository so the agent can open pull requests that fix SEO issues.',
   };
   adminRoute('GET', '/api/admin/plugins', 'modules.read', () => {

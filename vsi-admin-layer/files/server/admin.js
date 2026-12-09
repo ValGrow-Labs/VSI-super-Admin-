@@ -167,6 +167,8 @@ export const MODULES = [
   { id: 'ga4', label: 'Google Analytics', group: 'Plugins', hashes: ['ga4'], paths: [`${P}/ga4`], env: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'] },
   { id: 'bing', label: 'Bing Webmaster Tools', group: 'Plugins', hashes: ['bing'], paths: ['^/api/bing/', `${P}/bing`] },
   { id: 'indexnow', label: 'IndexNow', group: 'Plugins', hashes: ['indexnow'], paths: [`${P}/indexnow`] },
+  { id: 'wordpress', label: 'WordPress', group: 'Plugins', hashes: ['wordpress'], paths: ['^/api/wordpress/', `${P}/wordpress`], deps: ['audit'] },
+  { id: 'shopify', label: 'Shopify', group: 'Plugins', hashes: ['shopify'], paths: [`${P}/shopify`], deps: ['audit'] },
   { id: 'github_fix', label: 'Auto-fix with GitHub', group: 'Plugins', hashes: ['fix'], paths: ['^/api/github/', `${P}/github`, `${P}/fixes`], deps: ['audit'] },
   { id: 'agent', label: 'Agent Workspace', group: 'Agent', hashes: ['agent'], paths: ['^/api/agent/'] },
 ];

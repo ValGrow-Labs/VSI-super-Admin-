@@ -3,16 +3,38 @@
 // - The admin signs in with their VSI account. The VSI session cookie is kept here, server-side, and the
 //   browser only holds this app's own HttpOnly, SameSite=Strict cookie. No VSI credential reaches page JavaScript.
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join, extname, normalize, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const APP_DIR = join(ROOT, 'app');
 const COOKIE = 'sa_session';
 const SESSION_MS = 8 * 3600_000; // admin sessions are shorter than customer sessions
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.json': 'application/json' };
+
+// Cache busting for the console's own scripts and styles. A CDN in front of the site (Cloudflare) can keep static files in
+// browsers for hours although this server says no-cache, so after a deploy people kept seeing the previous console. The page is
+// served with every script and stylesheet asked for as name?v=<hash of all app files>; ES module imports are remapped with an
+// import map, so the source files need no changes. The page's CSP allows exactly that one inline import map, by its hash.
+let appAssetInfo = null;
+function appAssets() {
+  return (appAssetInfo ||= (async () => {
+    const names = (await readdir(APP_DIR)).filter((n) => /\.(js|css)$/.test(n)).sort();
+    const h = createHash('sha1');
+    for (const n of names) h.update(n).update(await readFile(join(APP_DIR, n)));
+    return { v: h.digest('hex').slice(0, 10), scripts: names.filter((n) => n.endsWith('.js')) };
+  })());
+}
+export async function versionIndexHtml(html) {
+  const { v, scripts } = await appAssets();
+  const map = JSON.stringify({ imports: Object.fromEntries(scripts.map((n) => [`/${n}`, `/${n}?v=${v}`])) });
+  const out = html
+    .replace(/(<link rel="stylesheet" href=")((?!\/|https?:)[^"?]+\.css)(")/g, (_, a, u, c) => `${a}${u}?v=${v}${c}`)
+    .replace('<script type="module" src="app.js"></script>', `<script type="importmap">${map}</script>\n  <script type="module" src="app.js?v=${v}"></script>`);
+  return { html: out, mapHash: out === html ? null : createHash('sha256').update(map).digest('base64') };
+}
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
@@ -139,6 +161,11 @@ export function createAdminServer({ vsiUrl = process.env.VSI_URL || 'http://loca
       if (!file.startsWith(APP_DIR)) throw new HttpError(404, 'Not found');
       let buf;
       try { buf = await readFile(file); } catch { buf = await readFile(join(APP_DIR, 'index.html')); rel = 'index.html'; }
+      if (rel === 'index.html') {
+        const v = await versionIndexHtml(buf.toString('utf8'));
+        buf = Buffer.from(v.html);
+        if (v.mapHash) res.setHeader('content-security-policy', String(res.getHeader('content-security-policy')).replace("script-src 'self'", `script-src 'self' 'sha256-${v.mapHash}'`));
+      }
       res.writeHead(200, { 'content-type': TYPES[extname(rel)] || 'application/octet-stream', 'cache-control': /\.(html|js|css)$/.test(rel) ? 'no-cache' : 'public, max-age=300' }).end(req.method === 'HEAD' ? undefined : buf);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
@@ -149,6 +176,7 @@ export function createAdminServer({ vsiUrl = process.env.VSI_URL || 'http://loca
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  if (process.env.NODE_ENV === 'production' && !process.env.VSI_URL) { console.error('VSI_URL is not set. Set it to the address of your VSI, for example https://vsi.valgrowlabs.com'); process.exit(1); }
   const port = Number(process.env.PORT) || 3100;
   createAdminServer().listen(port, () => console.log(`VSI Super Admin running at http://localhost:${port} (VSI: ${process.env.VSI_URL || 'http://localhost:3000'})`));
 }
