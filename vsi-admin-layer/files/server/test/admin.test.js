@@ -41,6 +41,11 @@ test('module registry maps real API paths', () => {
   assert.equal(moduleForPath('/api/projects/3/audits'), 'audit');
   assert.equal(moduleForPath('/api/keywords/ai-prompts'), 'ai_prompts');
   assert.equal(moduleForPath('/api/keywords/saved'), 'keywords');
+  assert.equal(moduleForPath('/api/projects/3/wordpress'), 'wordpress');
+  assert.equal(moduleForPath('/api/projects/3/wordpress/runs/2/apply'), 'wordpress');
+  assert.equal(moduleForPath('/api/wordpress/connector.zip'), 'wordpress');
+  assert.equal(moduleForPath('/api/projects/3/shopify'), 'shopify');
+  assert.equal(moduleForPath('/api/projects/3/shopify/runs/2/undo'), 'shopify');
   assert.equal(moduleForPath('/api/projects/3'), null);
   assert.equal(moduleForPath('/api/me'), null);
   assert.equal(new Set(MODULES.map((m) => m.id)).size, MODULES.length);
@@ -74,6 +79,22 @@ test('role grants: only super admin; no self-promotion; admin cannot touch peers
   assert.equal((await api('POST', `/api/admin/users/${idOf('owner@vsi.test')}/status`, { status: 'suspended', reason: 'nope' }, 'admin')).status, 403);
   // admin can read users
   assert.equal((await api('GET', '/api/admin/users?q=client', undefined, 'admin')).data.total, 1);
+});
+
+test('WordPress and Shopify are modules: switching them off blocks their API for customers, and only them', async () => {
+  const routes = { wordpress: '/api/projects/1/wordpress', shopify: '/api/projects/1/shopify' };
+  assert.notEqual((await api('GET', '/api/wordpress/connector.zip')).status, 403);
+  for (const id of ['wordpress', 'shopify']) {
+    const other = id === 'wordpress' ? 'shopify' : 'wordpress';
+    assert.notEqual((await api('GET', routes[id])).status, 403, `${id} on`);
+    assert.equal((await api('PUT', `/api/admin/modules/${id}`, { enabled: false, reason: 'maintenance' }, 'admin')).status, 200);
+    const off = await api('GET', routes[id]);
+    assert.equal(off.status, 403, `${id} off`); assert.match(off.data.error, /turned off/);
+    assert.ok((await api('GET', '/api/me/modules')).data.disabledHashes.includes(id));
+    assert.notEqual((await api('GET', routes[other])).status, 403, `${other} stays on while ${id} is off`);
+    assert.equal((await api('PUT', `/api/admin/modules/${id}`, { enabled: true }, 'admin')).status, 200);
+    assert.notEqual((await api('GET', routes[id])).status, 403, `${id} back on`);
+  }
 });
 
 test('disabling a module blocks its API on the server, per account too', async () => {
@@ -620,7 +641,7 @@ test('backups refuse an in-memory database; search and plugins respect permissio
   assert.ok(s.users.some((u) => u.email.endsWith('@acme.test')));
   assert.equal((await api('GET', '/api/admin/search?q=acme', undefined, 'other')).status, 403);
   const pl = (await api('GET', '/api/admin/plugins', undefined, 'admin')).data.plugins;
-  assert.deepEqual(pl.map((p) => p.id).sort(), ['bing', 'ga4', 'gbp', 'github_fix', 'gsc', 'indexnow']);
+  assert.deepEqual(pl.map((p) => p.id).sort(), ['bing', 'ga4', 'gbp', 'github_fix', 'gsc', 'indexnow', 'shopify', 'wordpress']);
   const o = (await api('GET', '/api/admin/overview?days=30', undefined, 'admin')).data;
   assert.ok(o.clients.total >= 1);
   assert.ok(Array.isArray(o.planDistribution) && o.planDistribution.some((p) => p.name === 'No plan'));

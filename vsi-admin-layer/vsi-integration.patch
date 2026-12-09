@@ -1,8 +1,8 @@
 diff --git a/app/app.js b/app/app.js
-index 36d7d4a..211a124 100644
+index 85e42a9..5e12f8d 100644
 --- a/app/app.js
 +++ b/app/app.js
-@@ -12,7 +12,7 @@ import { welcomePage, needsWelcome, startHere, bindStartHere, sidebarTip } from
+@@ -14,7 +14,7 @@ import { welcomePage, needsWelcome, startHere, bindStartHere, sidebarTip } from
  import { introPage, mock, introResults, initIntro } from './intro.js';
  
  const root = document.getElementById('root');
@@ -11,25 +11,25 @@ index 36d7d4a..211a124 100644
  let pollTimer = null, authTimer = null;
  
  // ---------- helpers ----------
-@@ -80,7 +80,7 @@ const HAND_ARROW = '<svg viewBox="0 0 30 20" aria-hidden="true"><path d="M2 14c8
- const TITLES = { home: 'Dashboard', key: 'Keyword Research', bulk: 'Bulk Analysis', prompts: 'AI Prompt Ideas', list: 'Saved Lists', audit: 'Site Audit', next: 'Next Actions', rank: 'Rank Tracking', comp: 'Competitors', back: 'Backlinks', ai: 'AI Visibility', local: 'Local SEO Checker', og: 'Open Graph Tags', content: 'AI Content', gear: 'Settings', fix: 'Auto-fix with GitHub', gsc: 'Search Console', speed: 'Page Speed', plugins: 'Plugins', ga4: 'Analytics', indexnow: 'IndexNow', bing: 'Bing Webmaster Tools', crux: 'Core Web Vitals', security: 'Security headers', html: 'HTML check', wayback: 'Page history' };
+@@ -82,7 +82,7 @@ const HAND_ARROW = '<svg viewBox="0 0 30 20" aria-hidden="true"><path d="M2 14c8
+ const TITLES = { home: 'Dashboard', key: 'Keyword Research', bulk: 'Bulk Analysis', prompts: 'AI Prompt Ideas', list: 'Saved Lists', audit: 'Site Audit', next: 'Next Actions', rank: 'Rank Tracking', comp: 'Competitors', back: 'Backlinks', ai: 'AI Visibility', local: 'Local SEO Checker', og: 'Open Graph Tags', content: 'AI Content', gear: 'Settings', fix: 'Auto-fix with GitHub', gsc: 'Search Console', speed: 'Page Speed', plugins: 'Plugins', ga4: 'Analytics', indexnow: 'IndexNow', wordpress: 'WordPress', shopify: 'Shopify', bing: 'Bing Webmaster Tools', crux: 'Core Web Vitals', security: 'Security headers', html: 'HTML check', wayback: 'Page history' };
  // Structure follows Ubersuggest's app (docs/UBERSUGGEST-APP-FINDINGS.md): top bar, project block, collapsible groups, plain-text items.
  // [hash, active key, label, scoped to the current project]
 -const NAV = [
 +const NAV_DEFAULT = [
    { id: 'analyze', t: 'Analyze and Audit', ic: 'shield-check', items: [['', 'home', 'Dashboard', false], ['audit', 'audit', 'Site Audit', true], ['next', 'next', 'Next Actions', true], ['rank', 'rank', 'Rank Tracking', true], ] },
    { id: 'checks', t: 'Site checks', ic: 'lightning', items: [['speed', 'speed', 'Page Speed', true], ['crux', 'crux', 'Core Web Vitals', true], ['security', 'security', 'Security headers', true], ['html', 'html', 'HTML check', true], ['wayback', 'wayback', 'Page history', true]] },
-   { id: 'plugins', t: 'Plugins', ic: 'link', link: 'plugins', keys: ['plugins', 'fix', 'gsc', 'ga4', 'bing', 'indexnow'], items: [] },
-@@ -91,6 +91,8 @@ const NAV = [
+   { id: 'plugins', t: 'Plugins', ic: 'link', link: 'plugins', keys: ['plugins', 'fix', 'gsc', 'ga4', 'bing', 'indexnow', 'wordpress', 'shopify'], items: [] },
+@@ -93,6 +93,8 @@ const NAV = [
    { id: 'local', t: 'Local SEO', ic: 'map-pin', items: [['local', 'local', 'Local SEO Checker', false], ['og', 'og', 'Open Graph Tags', false]] },
  ];
  // One-line descriptions shown in the sidebar flyout (hover or keyboard focus), like Ubersuggest's nav tooltips.
 +// The sidebar the Super Admin publishes (from /api/me/nav) replaces the built-in one; the built-in one is the fallback.
 +let NAV = NAV_DEFAULT;
- const PLUGIN_KEYS = new Set(['fix', 'gsc', 'ga4', 'bing', 'indexnow']);
+ const PLUGIN_KEYS = new Set(['fix', 'gsc', 'ga4', 'bing', 'indexnow', 'wordpress', 'shopify']);
  const NAV_DESC = {
    plugins: 'Connect your Google, Bing and GitHub accounts to bring in your own data and fixes.',
-@@ -225,15 +227,16 @@ function shell(active, inner) {
+@@ -229,15 +231,16 @@ function shell(active, inner) {
      return;
    }
  
@@ -49,7 +49,7 @@ index 36d7d4a..211a124 100644
      return `<div class="ng ${open ? 'open' : ''}" data-g="${g.id}"><button type="button" class="ng-h" aria-expanded="${open}" aria-controls="ngb-${g.id}">${sp(g.ic)}<span>${g.t}</span>${CHEV}</button><div class="ng-b" id="ngb-${g.id}">${links}</div></div>`;
    }).join('');
    const pmeta = (p) => esc(p.domain);
-@@ -243,7 +246,7 @@ function shell(active, inner) {
+@@ -247,7 +250,7 @@ function shell(active, inner) {
    root.innerHTML = `<div class="app">
      <header class="topbar">
        <button type="button" class="menu-btn" id="menu-btn" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar">${BURGER}</button>
@@ -58,7 +58,7 @@ index 36d7d4a..211a124 100644
        <form class="tsearch" id="top-search" role="search">${sp('magnifying-glass')}<input type="text" name="seed" placeholder="Research a keyword" aria-label="Research a keyword" maxlength="80" autocomplete="off"><kbd aria-hidden="true">/</kbd></form>
        <div class="spacer"></div>
  
-@@ -435,7 +438,7 @@ function initGoogleSignIn(signup) {
+@@ -439,7 +442,7 @@ function initGoogleSignIn(signup) {
          gErr.classList.add('hidden'); holder.classList.add('busy');
          try {
            const { user, created } = await api('POST', '/auth/google', { credential });
@@ -67,7 +67,7 @@ index 36d7d4a..211a124 100644
            const next = created || signup ? '#/welcome' : (sessionStorage.getItem('vs_next') || '#/'); sessionStorage.removeItem('vs_next');
            document.title = 'ValGrow Search Intelligence';
            if (location.hash === next || (next === '#/' && !location.hash)) route(); else location.hash = next;
-@@ -459,7 +462,7 @@ function authPage(mode) {
+@@ -463,7 +466,7 @@ function authPage(mode) {
    const eng = [['Claude', '/logos/claude.svg'], ['ChatGPT', '/logos/chatgpt.svg'], ['Gemini', '/logos/gemini.svg']];
    root.innerHTML = `<div class="au">
      <main class="au-l">
@@ -76,7 +76,7 @@ index 36d7d4a..211a124 100644
        <div class="au-box">
          <h1>${signup ? 'Create your account' : 'Welcome back'}</h1>
          <p class="au-sub">${signup ? 'Already have one? <a href="#/login">Log in</a>' : 'New here? <a href="#/signup">Create an account</a>'}</p>
-@@ -514,7 +517,7 @@ function authPage(mode) {
+@@ -518,7 +521,7 @@ function authPage(mode) {
      btn.disabled = true; btn.classList.add('busy');
      try {
        const { user } = await api('POST', signup ? '/auth/signup' : '/auth/login', f);
@@ -85,7 +85,7 @@ index 36d7d4a..211a124 100644
        const next = signup ? '#/welcome' : (sessionStorage.getItem('vs_next') || '#/'); sessionStorage.removeItem('vs_next');
        document.title = 'ValGrow Search Intelligence';
        // Setting an identical hash fires no hashchange, so render directly in that case.
-@@ -1067,7 +1070,41 @@ async function rankPage(id) {
+@@ -1071,7 +1074,41 @@ async function rankPage(id) {
  
  // ---------- router ----------
  function schedulePoll(fn, ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => { if (document.getElementById('crawl-n') || /rank|audit/.test(location.hash)) fn(); }, ms); }
@@ -128,7 +128,7 @@ index 36d7d4a..211a124 100644
  
  async function route() {
    clearTimeout(pollTimer); clearTimeout(authTimer);
-@@ -1089,6 +1126,7 @@ async function route() {
+@@ -1093,6 +1130,7 @@ async function route() {
      }
      if (seg[0] === 'login' || seg[0] === 'signup') { location.hash = '#/'; return; }
      if (!state.projects.length || !seg.length) await loadProjects();
@@ -136,9 +136,9 @@ index 36d7d4a..211a124 100644
      if (seg[0] === 'welcome') return welcomePage({ root, state, api, setProject, loadProjects, openAgent });
      if (!seg.length && needsWelcome(state.user, state.projects)) { location.hash = '#/welcome'; return; }
      if (!seg.length) return await dashboard();
-@@ -1111,12 +1149,22 @@ Object.assign(extra, installCrux({ api, shell, esc, fmt, ago, toast, withBusy, s
- Object.assign(extra, installSiteChecks({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
- Object.assign(extra, installIndexNow({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
+@@ -1117,12 +1155,22 @@ Object.assign(extra, installIndexNow({ api, shell, esc, fmt, ago, toast, withBus
+ Object.assign(extra, installWordPress({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
+ Object.assign(extra, installShopify({ api, shell, esc, fmt, ago, toast, withBusy, state, needProject, setProject }));
  initAgent({ state, currentProject, route });
 +async function showNotices() {
 +  try {
@@ -342,18 +342,18 @@ index dd3ad29..9fa3dea 100644
    });
  
 diff --git a/server/routes.js b/server/routes.js
-index 70aecd2..6bf5634 100644
+index fbdbd27..4afb3aa 100644
 --- a/server/routes.js
 +++ b/server/routes.js
-@@ -20,6 +20,7 @@ import { engineStatus } from './ai-engines.js';
- import { registerExtras } from './extras.js';
- import { registerAgent } from './agent.js';
+@@ -22,6 +22,7 @@ import { registerAgent } from './agent.js';
  import { registerGithub } from './github.js';
+ import { registerWordPress } from './wordpress.js';
+ import { registerShopify } from './shopify.js';
 +import { registerAdmin, getSetting, trackedKeywordLimit } from './admin.js';
  
  export class HttpError extends Error {
    constructor(status, message) { super(message); this.status = status; }
-@@ -53,29 +54,43 @@ export function buildRoutes(db, opts = {}) {
+@@ -55,29 +56,43 @@ export function buildRoutes(db, opts = {}) {
      return t;
    };
  
@@ -403,7 +403,7 @@ index 70aecd2..6bf5634 100644
      return { user: { id: u.id, email: u.email, name: u.name, admin: isAdmin(u.email) } };
    });
  
-@@ -85,16 +100,16 @@ export function buildRoutes(db, opts = {}) {
+@@ -87,16 +102,16 @@ export function buildRoutes(db, opts = {}) {
      return { ok: true };
    });
  
@@ -423,7 +423,7 @@ index 70aecd2..6bf5634 100644
      firecrawl: firecrawlEnabled(),
      google: googleStatus(),
      googleSignInClientId: gsi.clientId() || null, // public OAuth client id (never the secret)
-@@ -192,7 +207,7 @@ export function buildRoutes(db, opts = {}) {
+@@ -194,7 +209,7 @@ export function buildRoutes(db, opts = {}) {
      const project = ownProject(user, params.id);
      if (db.prepare("SELECT 1 FROM audits WHERE project_id = ? AND status IN ('queued','running')").get(project.id)) throw new HttpError(409, 'An audit is already running for this project');
      if (!rateLimit(`audit:${user.id}`, 10, 3600_000)) throw new HttpError(429, 'Hourly audit limit reached');
@@ -432,7 +432,7 @@ index 70aecd2..6bf5634 100644
      const auditId = startAudit(project.id, maxPages);
      runAudit(auditId, `https://${project.domain}/`, maxPages);
      return { audit: { id: auditId, status: 'running' } };
-@@ -218,6 +233,7 @@ export function buildRoutes(db, opts = {}) {
+@@ -220,6 +235,7 @@ export function buildRoutes(db, opts = {}) {
    }
    const failAudit = (auditId, message) => db.prepare("UPDATE audits SET status='failed', error=?, finished_at=? WHERE id=?").run(String(message).slice(0, 300), Date.now(), auditId);
  
@@ -440,7 +440,7 @@ index 70aecd2..6bf5634 100644
    function runAudit(auditId, startUrl, maxPages) {
      audit(startUrl, { maxPages, onProgress: (n) => auditProgress(auditId, n) })
        .then((r) => saveAuditResult(auditId, r))
-@@ -257,7 +273,8 @@ export function buildRoutes(db, opts = {}) {
+@@ -259,7 +275,8 @@ export function buildRoutes(db, opts = {}) {
        .map((k) => String(k).trim().toLowerCase()).filter(Boolean);
      if (!list.length) throw bad('Enter at least one keyword');
      const count = db.prepare('SELECT COUNT(*) AS n FROM tracked_keywords WHERE project_id = ?').get(p.id).n;
@@ -450,7 +450,7 @@ index 70aecd2..6bf5634 100644
      const country = COUNTRIES.includes(body.country) ? body.country : p.country;
      const stmt = db.prepare('INSERT OR IGNORE INTO tracked_keywords (project_id, keyword, country, created_at) VALUES (?,?,?,?)');
      let added = 0;
-@@ -300,7 +317,7 @@ export function buildRoutes(db, opts = {}) {
+@@ -302,7 +319,7 @@ export function buildRoutes(db, opts = {}) {
      return { results };
    });
  
@@ -460,7 +460,7 @@ index 70aecd2..6bf5634 100644
    gbpStatus = gbpMod.status;
    googleStatus = registerGoogle({ add, db, ownProject, HttpError, bad, opts: { ...opts, gbpCallback: gbpMod } }).status;
 diff --git a/server/server.js b/server/server.js
-index b04a981..ca0e633 100644
+index 205e52c..9fa1dff 100644
 --- a/server/server.js
 +++ b/server/server.js
 @@ -1,3 +1,4 @@
@@ -468,7 +468,7 @@ index b04a981..ca0e633 100644
  import http from 'node:http';
  import { readFile, stat, readdir } from 'node:fs/promises';
  import { join, extname, normalize, sep, dirname } from 'node:path';
-@@ -204,6 +205,10 @@ export function createServer({ db, routes } = {}) {
+@@ -232,6 +233,10 @@ export function createServer({ db, routes } = {}) {
  
    return http.createServer(async (req, res) => {
      const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -479,7 +479,7 @@ index b04a981..ca0e633 100644
      res.setHeader('x-content-type-options', 'nosniff');
      res.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
      res.setHeader('x-frame-options', 'SAMEORIGIN');
-@@ -230,7 +235,12 @@ export function createServer({ db, routes } = {}) {
+@@ -258,7 +263,12 @@ export function createServer({ db, routes } = {}) {
          res.setCookie = (t) => cookies.push(sessionCookie(t, { secure: req.headers['x-forwarded-proto'] === 'https' }));
          res.clearCookie = () => cookies.push(clearCookie);
          const body = mutating && req.method !== 'DELETE' ? await readJson(req) : {};

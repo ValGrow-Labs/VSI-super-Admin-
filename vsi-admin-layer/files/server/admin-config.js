@@ -20,6 +20,8 @@ export const ROUTES = {
   ga4: { label: 'Analytics', key: 'ga4', scoped: true, module: 'ga4', desc: 'Organic search visits, engagement and key events per page, from Google Analytics 4.' },
   bing: { label: 'Bing Webmaster Tools', key: 'bing', scoped: true, module: 'bing', desc: 'Your Bing clicks, impressions, queries and pages, from Bing Webmaster Tools.' },
   indexnow: { label: 'IndexNow', key: 'indexnow', scoped: true, module: 'indexnow', desc: 'Tell Bing and other engines the moment a page changes. Free, open protocol.' },
+  wordpress: { label: 'WordPress', key: 'wordpress', scoped: true, module: 'wordpress', desc: 'Fix SEO titles, meta descriptions and image alt text on your WordPress site. You approve each change.' },
+  shopify: { label: 'Shopify', key: 'shopify', scoped: true, module: 'shopify', desc: 'Fix SEO titles, meta descriptions and image alt text on your Shopify products and collections.' },
   ai: { label: 'AI Visibility', key: 'ai', scoped: true, module: 'ai_visibility', desc: 'Whether AI assistants name your brand for the questions people ask.' },
   prompts: { label: 'AI Prompt Ideas', key: 'prompts', scoped: false, module: 'ai_prompts', desc: 'The questions people ask AI assistants about your topic.' },
   keywords: { label: 'Keyword Research', key: 'key', scoped: false, module: 'keywords', desc: 'Turn one keyword into hundreds of ideas from live Google suggestions.' },
