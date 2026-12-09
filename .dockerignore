@@ -1,0 +1,12 @@
+# Only package.json, server/ and app/ go into the image (see Dockerfile). Everything else stays out, secrets first.
+.env
+.env.*
+.git
+.sandbox
+node_modules
+test
+docs
+scripts
+vsi-admin-layer
+*.log
+*.md

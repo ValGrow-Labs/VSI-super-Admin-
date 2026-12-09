@@ -95,10 +95,16 @@ npm run check       # syntax check of every file (plain Node ESM: no TypeScript 
 
 ## Deploy
 
-1. Apply the layer to VSI and deploy VSI first.
-2. Deploy this app as its own service (`npm start`) with `VSI_URL` set.
-3. Serve it over HTTPS. The session cookie becomes `Secure` behind a proxy that sends `x-forwarded-proto: https`.
-4. Restrict who can reach it: VPN, IP allow-list, or an admin subdomain.
+1. Apply the layer to VSI (see above) and deploy VSI first. Back up VSI's data volume before the first deploy with the layer.
+2. In VSI's environment set `ADMIN_EMAILS` (comma separated) to the accounts that become super admins, and sign in to VSI once with that email so the account exists.
+3. Deploy this app as its own service. With Docker (for example Coolify, Build Pack = Dockerfile, port 3100):
+   - `VSI_URL` is required, for example `https://vsi.valgrowlabs.com`. The app refuses to start in production without it.
+   - `PORT` is optional (default 3100). Health check: `GET /healthz` returns `ok`.
+   - Without Docker: `npm start` with the same variables. Nothing else is needed: no database, no dependencies.
+4. Serve it over HTTPS on its own address, for example `admin.valgrowlabs.com`. The session cookie becomes `Secure` behind a proxy that sends `x-forwarded-proto: https`.
+5. Restrict who can reach it: VPN, IP allow-list, or an admin subdomain.
+
+Static files are requested as `name?v=<hash>` and the page is always revalidated, so a CDN that overrides `Cache-Control` (Cloudflare's Browser Cache TTL) cannot keep showing the previous console after a deploy. The page's content security policy allows exactly one inline script, the import map that does this, by its hash.
 
 Admin sessions live in this process's memory. A restart signs admins out; customers are not affected.
 
